@@ -1,0 +1,22 @@
+# Arquivos locais, dados do jogo, backups e saídas de build
+/.dev/
+/runtime*/
+/dist/
+/target/
+__pycache__/
+*.py[cod]
+*.log
+*.rpf
+*.zmt
+*.ttpf
+*.dll
+*.exe
+*.asi
+*.zip
+*.off
+.env
+.env.*
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
