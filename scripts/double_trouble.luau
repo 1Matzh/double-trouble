@@ -1,4 +1,4 @@
--- Double Trouble 0.5.9-dev. VISE 0.6.2, story catalog 1.0.2.1.
+-- Double Trouble 0.6.0-dev. VISE 0.6.2, story catalog 1.0.2.1.
 local function log(s)
     vise.log("[Double Trouble] " .. s)
 end
@@ -212,7 +212,7 @@ local function syncAppearance(obj)
     local src,dst=obj.original,obj.handle
     if src==dst or not exists(src) or not exists(dst) or modelOf(src)~=modelOf(dst)
         or not vise.native.call("ENTITY::DOES_ENTITY_EXIST","h->b",dst)
-        or vise.native.call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",obj.ped,0)~=dst then return end
+        or vise.native.call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",obj.ped,obj.drawn)~=dst then return end
     local function kind(h)
         return bit32.band(vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->i32",h),0xffffffff)
     end
@@ -244,12 +244,37 @@ end
 local function entityAt(ped,point)
     return vise.native.call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",ped,point)
 end
+-- Sample the right side without changing it. Positions in ped space,
+-- finger distance in mm and weapon inclination relative to horizontal.
+local function sampleGrip(hand,stage)
+    local function point(tag)
+        if tag>=0x80000000 then tag-=4294967296 end
+        local x,y,z=vise.native.call("PED::GET_PED_BONE_COORDS","h,i32,v3->v3",hand.ped,tag,0,0,0)
+        return vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",hand.ped,x,y,z)
+    end
+    local x,y,z=point(0xB35ABA83)
+    local function span(tag)
+        local a,b,c=point(tag)
+        return math.sqrt((x-a)^2+(y-b)^2+(z-c)^2)*1000
+    end
+    local lx,ly,lz=point(0xA49BBD43)
+    local function leftSpan(tag)
+        local a,b,c=point(tag)
+        return math.sqrt((lx-a)^2+(ly-b)^2+(lz-c)^2)*1000
+    end
+    local _,_,base=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",hand.weapon,0,0,0)
+    local _,_,tip=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",hand.weapon,1,0,0)
+    log(string.format("pose %s leftX=%.3f right=%.3f,%.3f,%.3f pitch=%.1f index=%.1f ring=%.1f leftIndex=%.1f leftRing=%.1f",
+        stage,lx,x,y,z,math.deg(math.asin(math.clamp(tip-base,-1,1))),span(0x48509005),span(0xD21B25F4),
+        leftSpan(0x05280537),leftSpan(0x4A5811E6)))
+end
 local function releaseHand()
     local hand=attempted.hand
     if not hand then return end
     attempted.hand=nil
+    if hand.signalled then vise.events.emit("double_trouble:es9",false) end
     -- Never hide a partner that has moved into the primary hand.
-    if exists(hand.ped) and exists(hand.handle) and entityAt(hand.ped,0)~=hand.handle
+    if exists(hand.ped) and exists(hand.handle) and entityAt(hand.ped,0)~=hand.handle and entityAt(hand.ped,1)~=hand.handle
         and entityAt(hand.ped,hand.point)==hand.handle then
         visibility(hand.ped,hand.point,false)
         if hand.visible then visibility(hand.ped,hand.point,true) end
@@ -258,9 +283,114 @@ local function releaseHand()
     log("dual released "..hand.family)
 end
 
+-- GTA VI hand tags. Resolve indices on this skeleton, never assume the
+-- inventory attachment point is the anatomical side.
+local sides={
+    left={tag=0xA49BBD43-4294967296,other="right"},
+    right={tag=0xB35ABA83-4294967296,other="left"},
+}
+local function handIndex(ped,side)
+    return vise.native.call("PED::GET_PED_BONE_INDEX","h,i32->i32",ped,sides[side].tag)
+end
+local function wrist(ped,index)
+    return vise.native.call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE","h,i32->v3",ped,index)
+end
+local function distanceSquared(x,y,z,a,b,c)
+    return (x-a)^2+(y-b)^2+(z-c)^2
+end
+
+local function dominantSide(ped,weapon,partner,previous)
+    local l=vise.native.call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND","h->h",ped)
+    local r=vise.native.call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND","h->h",ped)
+    -- The mod's own visual can be reported as a carried object on later frames.
+    if (l~=weapon and l~=partner and exists(l)) or (r~=weapon and r~=partner and exists(r)) then
+        return nil,"occupied"
+    end
+    if l==weapon and r==weapon then return nil,"transfer" end
+    if l==weapon then return "left","attachment" end
+    if r==weapon then return "right","attachment" end
+    -- Some poses only report props. Infer the grip from proximity when clear.
+    local li,ri=handIndex(ped,"left"),handIndex(ped,"right")
+    if li<0 or ri<0 or li==ri then return nil,"skeleton" end
+    local x,y,z=vise.native.call("ENTITY::GET_ENTITY_COORDS","h,b->v3",weapon,true)
+    local dl=distanceSquared(x,y,z,wrist(ped,li))
+    local dr=distanceSquared(x,y,z,wrist(ped,ri))
+    if not (math.min(dl,dr)<0.35^2) then return nil,"out of reach" end
+    if math.abs(math.sqrt(dl)-math.sqrt(dr))<0.045 then return previous,"ambiguous" end
+    return if dl<dr then "left" else "right","proximity"
+end
+
+-- Left-hand calibration measured with the ES9. Reuse it on draw, even mid-stride.
+local leftES9={0.0998,0.0232,0.0392,-1.1166,-2.4233,-2.4213}
+local function pinGrip(h,fit)
+    vise.native.call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",
+        h.handle,h.ped,h.targetBone,fit[1],fit[2],fit[3],fit[4],fit[5],fit[6],false,false,false,true,2)
+    h.fixed=true
+    h.gripVersion=2
+    log(string.format("grip fixed %s off=%.4f,%.4f,%.4f angle=%.4f,%.4f,%.4f",h.target,
+        fit[1],fit[2],fit[3],fit[4],fit[5],fit[6]))
+end
+
+local aimControl=vise.joaat("INPUT_AIM")
+local function mirrorFrame(hand,seconds)
+    local ped=hand.ped
+    if vise.native.call("PLAYER::PLAYER_PED_ID","->h")~=ped or not exists(ped)
+        or vise.native.call("PLAYER::IS_PLAYER_DEAD","i32->b",0)
+        or vise.native.call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped)~=pairsByFamily.short[3]
+        or vise.native.call("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS","h->u32",ped)>0
+        or entityAt(ped,hand.drawn)~=hand.weapon or entityAt(ped,hand.point)~=hand.handle
+        or exists(entityAt(ped,1-hand.drawn)) then return false end
+    local side,reason=dominantSide(ped,hand.weapon,hand.handle,hand.source)
+    if side~=hand.source then
+        log("mirror paused "..reason)
+        return false
+    end
+    if side=="right" and hand.target=="left" then
+        if hand.gripVersion~=2 then pinGrip(hand,leftES9) end
+        hand.signalled=true
+        local taskAim=vise.native.call("PED::_IS_PED_AIMING","h->b",ped)
+            or vise.native.call("PLAYER::IS_PLAYER_FREE_AIMING","i32->b",0)
+        local pressed=vise.native.call("PAD::IS_CONTROL_PRESSED","i32,u32->b",0,aimControl)
+        -- A held trigger can be released while the aim task is still running.
+        -- Retain task-only aim when the game never reported a pressed control.
+        if pressed or not taskAim then hand.released=false
+        elseif hand.pressed and hand.aiming then hand.released=true end
+        hand.pressed=pressed
+        local aiming=taskAim and not hand.released
+        local speed=vise.native.call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)
+        hand.walking=speed>(if hand.walking then 0.08 else 0.18)
+        if aiming then hand.exitTime=0
+        elseif hand.aiming then hand.exitTime=0.24
+        else hand.exitTime=math.max(0,(hand.exitTime or 0)-seconds) end
+        local mode=if aiming then "aim" elseif hand.exitTime>0 or hand.released then "release"
+            elseif hand.walking then "walk" else true
+        vise.events.emit("double_trouble:es9",mode)
+        if mode~=hand.mode then
+            hand.mode=mode
+            log(string.format("ES9 mode=%s task=%s input=%s speed=%.2f",
+                tostring(mode),tostring(taskAim),tostring(pressed),speed))
+        end
+        if mode=="release" and hand.exitTime>0 then pcall(sampleGrip,hand,"release") end
+        if aiming~=hand.aiming then
+            hand.aiming=aiming
+            log("ES9 aim="..tostring(aiming))
+            hand.aimFrames=0
+        end
+        if aiming then
+            hand.aimFrames+=1
+            if hand.aimFrames==15 or hand.aimFrames==60 then pcall(sampleGrip,hand,"aim") end
+        end
+        hand.frames+=1
+        if hand.frames%60==12 and hand.frames<600 then
+            pcall(sampleGrip,hand,"FK")
+        end
+    end
+    return true
+end
+
 local function updatePairs(s,ped,slots,types,selected)
     local occupied=vise.native.call("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS","h->u32",ped)
-    local family,point
+    local family,point,drawn
     if s.carry~=occupied then s.carry=occupied log("carry slots="..occupied) end
     for key,pair in pairs(pairsByFamily) do
         local state=s[key]
@@ -285,9 +415,10 @@ local function updatePairs(s,ped,slots,types,selected)
             state.allowed=allowed
             log("availability "..key.."="..tostring(allowed))
         end
-        if slots[0]==marker and selected==marker then
+        local activePoint=if slots[0]==marker then 0 elseif key=="short" and slots[1]==marker then 1 else nil
+        if activePoint and selected==marker then
             if partner then
-                family,point=key,partner
+                family,point,drawn=key,partner,activePoint
                 state.guarded=nil
             elseif state.absent>=3 and not state.guarded and not wheelDown and navTime<=0 and occupied==0 and not slots[1] then
                 -- Invalid, already drawn marker: holster once. Never draw the other slot.
@@ -297,39 +428,56 @@ local function updatePairs(s,ped,slots,types,selected)
             end
         else state.guarded=nil end
     end
-    if not family or occupied>0 or slots[1] then releaseHand() return end
+    if not family or occupied>0 or slots[1-drawn] then releaseHand() return end
     local pair=pairsByFamily[family]
-    local right,left=entityAt(ped,0),entityAt(ped,point)
+    local weapon,partnerEntity=entityAt(ped,drawn),entityAt(ped,point)
     local hand=attempted.hand
-    if hand and (hand.ped~=ped or hand.handle~=left or hand.right~=right or hand.point~=point or hand.family~=family) then
+    if hand and (hand.ped~=ped or hand.handle~=partnerEntity or hand.weapon~=weapon or hand.point~=point
+        or hand.drawn~=drawn or hand.family~=family) then
         releaseHand()
         hand=nil
     end
-    if not exists(right) or not exists(left) or right==left or modelOf(left)~=modelOf(right)
-        or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",right)~=pair[3]
-        or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",left)~=pair[4] then
+    if not exists(weapon) or not exists(partnerEntity) or weapon==partnerEntity or modelOf(partnerEntity)~=modelOf(weapon)
+        or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",weapon)~=pair[3]
+        or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",partnerEntity)~=pair[4] then
         releaseHand()
         return
     end
+    local source,method="right","long"
+    if family=="short" then
+        source,method=dominantSide(ped,weapon,partnerEntity,hand and hand.source)
+        if not source then releaseHand() return end
+    end
+    if hand and hand.source~=source then releaseHand() hand=nil end
     if hand then
-        if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",left) then
-            vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",left,true)
+        if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",partnerEntity) then
+            vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",partnerEntity,true)
         end
         return
     end
-    local bone=vise.native.call("PED::GET_PED_BONE_INDEX","h,i32->i32",ped,-1533297341)
-    if bone<0 then return end
+    local target=sides[source].other
+    local bone=handIndex(ped,target)
+    local sourceBone=if family=="short" then handIndex(ped,source) else nil
+    if bone<0 or (sourceBone and (sourceBone<0 or sourceBone==bone)) then return end
     local profile=profiles[pair[4]]
-    local ok,why=pcall(syncAppearance,{original=left,handle=right,ped=ped})
+    local ok,why=pcall(syncAppearance,{original=partnerEntity,handle=weapon,ped=ped,drawn=drawn})
     if not ok then log("appearance unavailable "..tostring(why)) end
-    attempted.hand={ped=ped,handle=left,right=right,point=point,family=family,
-        visible=vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",left)}
+    attempted.hand={ped=ped,handle=partnerEntity,weapon=weapon,point=point,family=family,drawn=drawn,
+        source=source,target=target,sourceBone=sourceBone,targetBone=bone,frames=0,
+        visible=vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",partnerEntity)}
     visibility(ped,point,true)
-    vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",left,true)
-    vise.native.call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",
-        left,ped,bone,profile.x,profile.y,-0.01,0,math.pi,0,false,false,false,true,2)
-    local linked=vise.native.call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",left,ped)
-    log(string.format("dual %s equipped=%08X partner=%08X point=%d linked=%s",family,pair[3],pair[4],point,tostring(linked)))
+    vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",partnerEntity,true)
+    if family=="short" and target=="left" then
+        pinGrip(attempted.hand,leftES9)
+    else
+        local flip=target=="left"
+        vise.native.call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",
+            partnerEntity,ped,bone,profile.x,if flip then profile.y else -profile.y,-0.01,
+            0,if flip then math.pi else 0,0,false,false,false,true,2)
+    end
+    local linked=vise.native.call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",partnerEntity,ped)
+    log(string.format("dual %s equipped=%08X partner=%08X point=%d linked=%s side=%s->%s via=%s",
+        family,pair[3],pair[4],point,tostring(linked),source,target,method))
     if not linked then releaseHand() end
 end
 
@@ -451,21 +599,30 @@ vise.on_tick(function(dt)
         return
     end
     elapsed += if dt > 0 and dt < 1 then dt else 1/60
-    -- Release a borrowed visual as soon as the user changes selection.
-    if attempted.hand and elapsed < 0.25 then
-        local h=attempted.hand
-        local ok,selected=pcall(vise.native.call,"WEAPON::GET_SELECTED_PED_WEAPON","h->u32",h.ped)
-        if ok and selected~=pairsByFamily[h.family][3] then pcall(releaseHand) end
+    if elapsed>=0.25 then
+        elapsed=0
+        local ok,reason=pcall(sample)
+        if not ok then
+            pcall(releaseHand)
+            stopped=true
+            log("sampling suspended: "..tostring(reason))
+            return
+        end
     end
-    if elapsed < 0.25 then return end
-    elapsed = 0
-    local ok, reason = pcall(sample)
-    if not ok then
-        pcall(releaseHand)
-        stopped = true
-        log("sampling suspended: " .. tostring(reason))
+    local hand=attempted.hand
+    if not hand then return end
+    if hand.family=="short" then
+        local ok,active=pcall(mirrorFrame,hand,seconds)
+        if not ok or not active then
+            pcall(releaseHand)
+            if not ok then
+                stopped=true
+                log("mirror suspended: "..tostring(active))
+            end
+        end
+    else
+        local ok,selected=pcall(vise.native.call,"WEAPON::GET_SELECTED_PED_WEAPON","h->u32",hand.ped)
+        if ok and selected~=pairsByFamily.long[3] then pcall(releaseHand) end
     end
 end)
-log("0.5.9-dev VISE native pairs ES9 and Super400; pose writes disabled")
-
-
+log("0.6.0-dev VISE ES9 FK stride + trigger release")

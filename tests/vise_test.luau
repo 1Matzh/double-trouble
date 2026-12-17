@@ -9,7 +9,25 @@ local unlocks,allowed={},{}
 local applied,left=0,0
 local original,copy=string.rep("a",16),string.rep("b",16)
 local slotMap,chosen,down,carry,images,requests=nil,908866430,false,0,{},{}
+local prop=string.rep("c",16)
+local lh,rh=nil,copy
+local grips={}
+local fixed=0
+local enabled,pulses=false,0
+local aiming,mode=false,nil
+local trigger,speed=false,0
+local crouch=0
+local ambiguous=false
 local vise={
+    events={emit=function(name,on)
+        assert(name=="double_trouble:es9" and (type(on)=="boolean" or on=="aim" or on=="walk" or on=="release"))
+        enabled=on~=false
+        mode=on
+        if on then
+            assert(chosen==0x893068AE and carry==0 and lh~=prop and rh~=prop)
+            pulses+=1
+        end
+    end},
     gameui={
         save_get=function(name) assert(name=="Double Trouble") return generation,unlocks[generation] end,
         save_set=function(name,gen,payload)
@@ -25,6 +43,7 @@ local vise={
     hot={take=function() return nil end, keep=function(fn) hot=fn end},
     on_tick=function(fn) tick=fn end,
     joaat=function(name)
+        if name=="INPUT_AIM" then return 99 end
         if name=="weaponspec_double_trouble_short_default" then return 0x893068AE end
         if name=="weaponspec_double_trouble_long_default" then return 0x62725AA5 end
         return if string.find(name,"NEXT") then 1 else 2
@@ -33,12 +52,14 @@ local vise={
     native={
         resolve=function() return if api then "resolved" else nil end,
         available=function() return online end,
-        handle_valid=function(ped) return ped==123 or ped==original or ped==copy end,
-        call=function(name,sig,a,b,c,d,e,f,g)
+        handle_valid=function(ped) return ped==123 or ped==original or ped==copy or ped==prop end,
+        call=function(name,sig,a,b,c,d,e,f,g,flags,blendIn,blendOut)
             calls+=1
+            if name=="PED::_IS_PED_AIMING" or name=="PLAYER::IS_PLAYER_FREE_AIMING" then return aiming end
             if name=="PLAYER::IS_PLAYER_DEAD" then return dead end
             if name=="ENTITY::IS_ENTITY_DEAD" then return false end
-            if name=="PAD::IS_CONTROL_PRESSED" then return false end
+            if name=="PAD::IS_CONTROL_PRESSED" then return b==99 and trigger end
+            if name=="ENTITY::GET_ENTITY_SPEED" then return speed end
             if name=="PLAYER::IS_PLAYER_CONTROL_ON" then return true end
             if name=="ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS" then return carry end
             if name=="WEAPON::SET_CURRENT_PED_WEAPON" then
@@ -52,7 +73,7 @@ local vise={
                 allowed[b]=c
                 return
             end
-            if name=="ENTITY::DOES_ENTITY_EXIST" then return a==player or a==original or a==copy end
+            if name=="ENTITY::DOES_ENTITY_EXIST" then return a==player or a==original or a==copy or a==prop end
             if name=="WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX" then
                 if not slotMap or not slotMap[b] then return nil end
                 return if slotMap[b]==0x893068AE or slotMap[b]==0x62725AA5 then copy else original
@@ -69,10 +90,40 @@ local vise={
             if name=="ENTITY::IS_ENTITY_VISIBLE" then assert(a==original) return false end
             if name=="ENTITY::SET_ENTITY_VISIBLE" then assert(a==original and type(b)=="boolean") return end
             if name=="ENTITY::GET_ENTITY_MODEL" then return "matching" end
-            if name=="PED::GET_PED_BONE_INDEX" then return 30 end
+            if name=="PED::GET_PED_BONE_INDEX" then
+                if b==0x052EA8FA or b==0xB409B89D-4294967296 then return -1 end
+                if b==0xA49BBD43-4294967296 then return 30 end
+                assert(b==0xB35ABA83-4294967296)
+                return 51
+            end
+            if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND" then return lh end
+            if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return rh end
+            -- Ped at (10,20,2), local right along world +Y and forward along -X.
+            if name=="ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE" then
+                assert(a==player and (b==30 or b==51))
+                return 9.5,if b==30 then 19.75 else 20.25,3.5-crouch
+            end
+            if name=="ENTITY::GET_ENTITY_COORDS" then
+                assert(a==copy)
+                return 9.5,if ambiguous then 20 else 19.76,3.5-crouch
+            end
+            if name=="ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS" then return c-20,10-b,d-2 end
+            if name=="PED::GET_PED_BONE_COORDS" then
+                local y=if b==0xA49BBD43-4294967296 then 19.75 else 20.25
+                return 9.5-d,y+c,3.5-crouch+e
+            end
+            if name=="ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS" then
+                if a==player then return 10-c,20+b,2+d end
+                local y=if lh==copy or not rh then 19.75 else 20.25
+                return 9.5-c,y+b,3.4-crouch+d
+            end
             if name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then
-                assert(a==original and b==player and carry==0 and slotMap[0]==chosen)
-                left+=1
+                assert(a==original and b==player and carry==0 and (slotMap[0]==chosen or slotMap[1]==chosen))
+                table.insert(grips,c)
+                if math.abs(f+0.1)<0.001 then
+                    fixed+=1
+                    assert(math.abs(d)<0.001 and math.abs(e)<0.001 and math.abs(math.abs(blendIn)-math.pi)<0.001)
+                else left+=1 end
                 return
             end
             if name=="ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY" then return a==original end
@@ -215,6 +266,91 @@ slotMap={[0]=grants[1],[9]=0xA4C51AAE}
 chosen=grants[1]
 advance(10)
 assert(not allowed[chosen] and not hot().hand and #requests==1 and requests[1]==0x5595784F)
+-- The grip stops when the hand becomes busy.
+local marker,es9=grants[1],0x362C337E
+slotMap={[0]=marker,[2]=es9}
+chosen=marker
+advance(1)
+local prior,attached=fixed,#grips
+assert(enabled)
+local before=pulses
+for _=1,70 do tick(1/60) end
+assert(enabled and pulses==before+70 and hot().hand.fixed and fixed==prior)
+
+assert(hot().hand.target=="left" and #grips==attached and grips[#grips]==30)
+lh=original
+crouch=0.5
+tick(1/60)
+assert(enabled and pulses==before+71 and mode==true)
+aiming=true
+tick(1/60)
+assert(mode=="aim")
+trigger=true
+tick(1/60)
+trigger=false
+tick(1/60)
+assert(mode=="release" and aiming)
+for _=1,20 do tick(1/60) end
+assert(mode=="release")
+trigger=true
+tick(1/60)
+assert(mode=="aim")
+trigger,aiming=false,false
+tick(1/60)
+assert(mode=="release")
+for _=1,16 do tick(1/60) end
+assert(mode==true and enabled)
+speed=1.2
+tick(1/60)
+assert(mode=="walk")
+speed=.12
+tick(1/60)
+assert(mode=="walk")
+speed=0
+tick(1/60)
+assert(mode==true)
+lh=prop
+tick(1/60)
+assert(not hot().hand and not enabled)
+advance(2)
+assert(not hot().hand and not enabled)
+lh=nil
+advance(1)
+assert(hot().hand.source=="right" and enabled)
+-- Hand switch while the inventory still reports the marker at point 0.
+lh,rh=copy,nil
+tick(1/60)
+assert(not hot().hand)
+advance(1)
+assert(hot().hand.target=="right" and not enabled and grips[#grips]==51)
+for _=1,40 do tick(1/60) end
+assert(fixed==prior and not hot().hand.fixed)
+rh=prop
+advance(2)
+assert(not hot().hand)
+rh=nil
+slotMap={[1]=marker,[3]=es9}
+advance(1)
+assert(hot().hand.drawn==1 and not enabled)
+carry=1
+tick(1/60)
+assert(not hot().hand)
+carry=0
+advance(1)
+assert(hot().hand.target=="right")
+lh,rh=nil,nil
+slotMap={[0]=marker,[3]=es9}
+ambiguous=true
+advance(1)
+assert(not hot().hand)
+ambiguous=false
+advance(1)
+assert(hot().hand.source=="left")
+chosen=es9
+tick(1/60)
+assert(not hot().hand)
+lh,rh=nil,copy
+crouch=0
 -- A respawn may reuse the exact same handle and inventory number.
 slotMap={}
 chosen=0
@@ -260,8 +396,5 @@ assert(string.find(records[#records],"sampling suspended"))
 local count=calls
 tick(.25)
 assert(count==calls)
-print("VISE mock OK: catalog, GUID, four slot directions, pictures, wheel, carry, respawn, save loads, duplicate prevention and fail-stop")
-
-
-
-
+assert(not string.find(table.concat(records),"grip skipped"))
+print("VISE mock OK: ES9 FK events, hand transfers, busy hands, crouch, catalog, GUID, four slot directions, pictures, wheel, carry, respawn, save loads, duplicate prevention and fail-stop")
