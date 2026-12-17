@@ -124,3 +124,33 @@ Durante a caminhada, o cálculo usa a rotação acumulada entre a raiz e o peito
 Na simulação de 120 quadros com giro e inclinação do tronco, o pico de desvio do vetor ombro–pulso de 52 cm caiu de 46,784 mm para menos de 0,01 mm. O teste também verificou a integridade da direita e do tronco. Os testes de saída cobrem passos de 8 a 50 ms, nova pressão, tarefa atrasada e limite de alcance. Ainda falta confirmação visual em jogo.
 
 Para conferir na próxima partida, caminhe em linha reta e faça curvas. Depois mantenha a mira, solte e volte a mirar rapidamente, parado e caminhando. No log, confira `mode=release`, `task`, `input` e `pose release`. O campo `body` mede a contribuição do plano do corpo, `chestDeg` registra o maior ângulo entre os planos no intervalo e `limited` conta as avaliações em que o limite de movimento entrou em ação.
+
+### Escápula, clavícula e caixa torácica
+
+A compensação do giro do peito piorou a caminhada no teste visual e foi desligada. O teste da escápula mantém a configuração de mira do último script em uso. A saída da mira continua pendente.
+
+No esqueleto feminino de referência de 596 ossos, o braço e a clavícula auxiliar `BM_L_Clavicle` descendem da clavícula principal por ramos separados. As duas escápulas `BM_L_Scapula` e `SKEL_L_Scapula` descendem da auxiliar. O contador de intermediários da versão anterior só percorria ancestrais do braço e dos dedos. Um valor zero não excluía movimento nesses outros ramos.
+
+A versão de teste espelha até 16 pares auxiliares. Os pares são resolvidos por nome e conferidos pelo parentesco. Cada lado usa a sua orientação e posição de repouso e conserva sua escala. A função não modifica os ramos centrais da coluna, das costelas nem os vínculos de acessórios. O teste local com 120 quadros simulados sobre o esqueleto de referência aceitou os 16 pares e identificou as três referências centrais de costela. Nenhum canal fora dos alvos foi alterado. Esse teste não determina os pesos da malha da jaqueta usada na partida.
+
+No log `DTshoulder`, `mask=FFFF` indica que todos os 16 pares passaram na verificação e `ribs=7` indica que as três referências de costela foram lidas. Os três primeiros ângulos são as maiores diferenças locais entre as rotações esquerdas recebidas e as espelhadas, antes da substituição. Os ângulos das costelas são deslocamentos em relação ao repouso. Um valor zero não exclui movimento herdado da coluna ou aplicado depois do cálculo.
+
+Na partida iniciada às 19h21 de 17/12/2026, o conjunto ativo tinha 840 ossos. Até a avaliação 1.370, todas as avaliações acompanhadas foram espelhadas sem erro. A máscara confirmou os 16 pares adicionais. Nos 23 intervalos marcados como caminhada, as diferenças locais máximas antes da substituição foram 13,87° para BM_Clavicle, 18,29° para BM_Scapula e 0,00° para SKEL_Scapula. O desvio das três costelas centrais em relação ao repouso foi 0,00°, 0,00° e 0,40° respectivamente. As referências das costelas foram apenas observadas.
+
+### Caminhada validada em 17/12/2026
+
+Com os 16 pares auxiliares, o jogador ainda viu um leve tranco. A primeira comparação de 349 quadros usou o referencial do peito. Na segunda, a medição passou a usar o referencial do pescoço para o trapézio e o do respectivo nível da coluna para cada lateral das costas. A diferença do trapézio caiu para menos de 1 mm nessa referência, sem modificar o pescoço.
+
+A revisão adicionou oito pares nos ramos do ombro, deltoide, laterais das costas e grande dorsal. A máscara completa passou a ser `FFFFFF`. Os ossos compartilhados da coluna e das costelas continuam sem alterações. Os testes locais também passaram com os 24 pares no esqueleto feminino de referência.
+
+Diferença máxima entre as origens dos ossos após reflexão no plano local, em duas caminhadas de 219 amostras cada, sem mira. As caminhadas não foram reproduções idênticas.
+
+| Região | 16 pares auxiliares | 24 pares auxiliares |
+| --- | ---: | ---: |
+| Deltoide (BM_DeltoidDefinition) | 30,8 mm | 1,8 mm |
+| Lateral superior (BM_Spine4) | 39,3 mm | 0,6 mm |
+| Grande dorsal (MH_Latissimus) | 16,2 mm | 0,6 mm |
+| Lateral média (BM_Spine3) | 5,5 mm | 0,6 mm |
+| Lateral inferior (BM_Spine2) | 12,9 mm | 0,6 mm |
+
+O jogador confirmou que os dois lados ficaram iguais na caminhada. Os observadores temporários foram retirados. A saída da mira permanece pendente de uma etapa separada.

@@ -64,7 +64,32 @@ inline V aimCorrection(V normal,V direction,float blend){
     return {q.x*f,q.y*f,q.z*f,q.w*f};
 }
 constexpr int pairs=19, maxBones=2048;
-struct Map { int right[pairs],left[pairs]; };
+// Optional side branches on the human rig. Order is parent first.
+// Parent -1 is SKEL_*_Clavicle. Sibling order differs across shoulders.
+constexpr int upperArm=-2,spine4=-3,spine3=-4,spine2=-5;
+constexpr const char* anchors[]={"bm_spine4","bm_spine3","bm_spine2"};
+struct Branch { const char* name; int parent; };
+inline constexpr Branch shoulder[]={
+    {"bm_%c_clavicle",-1}, {"bm_%c_scapula",0}, {"skel_%c_scapula",0},
+    {"skel_%c_acromion",0}, {"bm_%c_deltoid",3}, {"bm_%c_deltoidback",0},
+    {"bm_%c_deltoidfront",0}, {"bm_%c_deltoidmid",0}, {"mh_%c_humerushead",7},
+    {"bm_%c_trapezius",0}, {"mh_%c_trapeziuslo",0}, {"mh_%c_collarbone",0},
+    {"mh_%c_teres",0}, {"bm_%c_armpit",0}, {"mh_%c_armpit",13},
+    {"mh_%c_tricep",2},
+    {"rb_%c_shoulder01",upperArm}, {"bm_%c_upperarm",16},
+    {"rb_%c_shoulder02",upperArm}, {"bm_%c_deltoiddefinition",18},
+    {"bm_%c_spine4",spine4}, {"bm_%c_spine3",spine3},
+    {"bm_%c_spine2",spine2}, {"mh_%c_latissimus",22}
+};
+constexpr int branchCount=sizeof(shoulder)/sizeof(shoulder[0]);
+constexpr const char* ribs[]={"mh_ribupper","mh_ribmid","mh_riblo"};
+struct Pair { int right=-1,left=-1; };
+struct Map {
+    int right[pairs],left[pairs];
+    Pair branch[branchCount]{};
+    int anchor[3]={-1,-1,-1};
+    int rib[3]={-1,-1,-1};
+};
 struct Bone { Tr rest; int parent; };
 // Blend complete rotations, never Euler angles or last frame's wrist.
 inline V mixRotation(V a,V b,float t){
@@ -100,6 +125,8 @@ struct Scratch {
     unsigned helpers,unpaired;
     float wristError,shoulderError,bodyAngle;
     bool limited;
+    unsigned branchMask,ribMask;
+    float branchDegrees[3],ribDegrees[3],sideMm[3];
 };
 // Express the neutral lateral axis in the live chest frame. Cancel the
 // common world/root rotation, without editing the spine or the clavicle.
@@ -152,6 +179,79 @@ inline V limitInward(V rotation,V original,V axis,float allowed,bool& limited){
     limited=true;
     return product({delta.x*invLen,delta.y*invLen,delta.z*invLen,delta.w*invLen},rotation);
 }
+inline float angleDegrees(V a,V b){
+    float cosine=std::fabs(dot(a,b)+a.w*b.w);
+    return 114.59156f*std::acos(std::fmin(1.f,cosine));
+}
+// The central rib bones are shared. Only observe their local excursion.
+// For shoulder branches transform each local delta through both parent
+// bind frames. This leaves the arm chain, torso and weapon frames intact.
+inline void mirrorShoulder(Scratch& s,const Map& m,int count,V n){
+    auto valid=[&](int i){return i>=0 && i<count && s.slot[i]>=0;};
+    s.branchMask=s.ribMask=0;
+    for(int j=0;j<3;j++){
+        s.sideMm[j]=s.branchDegrees[j]=s.ribDegrees[j]=0;
+        int i=m.rib[j];
+        if(!valid(i))continue;
+        V rest=s.bones[i].rest.q,live=s.local[i].q;
+        if(!unit(rest) || !unit(live))continue;
+        s.ribMask|=1u<<j;
+        s.ribDegrees[j]=angleDegrees(rest,live);
+    }
+    V normals[branchCount]{};
+    for(int j=0;j<branchCount;j++){
+        int a=m.branch[j].right,b=m.branch[j].left,k=shoulder[j].parent;
+        if(!valid(a) || !valid(b) || a==b || s.target[a] || s.target[b])continue;
+        if(k>=0 && !(s.branchMask&(1u<<k)))continue;
+        int ap,bp;
+        V axis=n;
+        bool central=k<=spine4;
+        if(central){
+            // Use the local symmetry plane of each rib level. Keep each
+            // shared spine joint untouched, including breathing and turns.
+            ap=bp=m.anchor[spine4-k];
+            if(!valid(ap))continue;
+            axis=sub(s.bones[a].rest.p,s.bones[b].rest.p);
+            float width=std::sqrt(dot(axis,axis));
+            if(!(width>.04f && width<.6f))continue;
+            axis=mul(axis,1/width);
+        }else if(k<0){
+            int root=k==upperArm?1:0;
+            ap=m.right[root];
+            bp=m.left[root];
+        }else{
+            ap=m.branch[k].right;
+            bp=m.branch[k].left;
+            axis=normals[k];
+        }
+        if(s.bones[a].parent!=ap || s.bones[b].parent!=bp || a<=ap || b<=bp)continue;
+        V ar=s.bones[a].rest.q,br=s.bones[b].rest.q,q=s.local[a].q,prev=s.local[b].q;
+        if(!unit(ar)||!unit(br)||!unit(q)||!unit(prev))continue;
+        V identity{0,0,0,1};
+        const V ra=central?identity:s.restQ[ap],rb=central?identity:s.restQ[bp];
+        V delta=product(product(ra,product(q,inv(ar))),inv(ra));
+        V reflected=product(product(inv(rb),reflectRotation(delta,axis)),rb);
+        V goal=product(reflected,br);
+        V shift=sub(s.local[a].p,s.bones[a].rest.p);
+        if(!unit(goal) || !(dot(shift,shift)<.04f))continue;
+        V pos=add(s.bones[b].rest.p,turn(inv(rb),reflect(turn(ra,shift),axis)));
+        if(!(dot(pos,pos)<4))continue;
+        pos.w=s.bones[b].rest.p.w;
+        s.restQ[a]=product(ra,ar);
+        s.restQ[b]=product(rb,br);
+        normals[j]=axis;
+        if(j==19 || j==20 || j==23){
+            V diff=sub(pos,s.local[b].p);
+            s.sideMm[j==19?0:j==20?1:2]=1000*std::sqrt(dot(diff,diff));
+        }
+        if(j<3)s.branchDegrees[j]=angleDegrees(prev,goal);
+        s.local[b].q=goal;
+        s.local[b].p=pos;
+        // Keep the receiving side's scale (body shape and clothing fit).
+        s.target[b]=true;
+        s.branchMask|=1u<<j;
+    }
+}
 inline V channel(const float* frame,uint16_t id,V fallback){
     uint32_t bits[4];
     std::memcpy(bits,frame+(id&0x7fff),sizeof(bits));
@@ -164,7 +264,7 @@ inline V channel(const float* frame,uint16_t id,V fallback){
 }
 // Prepare a private input to the game's own FK pass. A missing channel
 // can point at a shared sentinel. Never change that channel in place.
-inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Record* rec,float aim=0,float body=0){
+inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Record* rec,float aim=0,float body=0,int primary=maxBones){
     if(count<2*pairs || count>maxBones)return 1;
     std::memset(s.target,0,sizeof(s.target));
     int source[maxBones]{};
@@ -294,6 +394,7 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
     V left=sub(wristVector(m.left[3]),ls);
     V error=sub(left,turn(correction,reflect(right,n)));
     s.wristError=std::sqrt(dot(error,error))*1000;
+    mirrorShoulder(s,m,primary<count?primary:count,n);
     // All posed channels now have distinct aligned storage. Preserve other
     // bones bit-for-bit, including the right arm, by using the original data.
     for(int i=0;i<count;i++){

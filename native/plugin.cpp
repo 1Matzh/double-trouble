@@ -21,7 +21,8 @@ std::atomic_flag busy=ATOMIC_FLAG_INIT;
 std::atomic<void*> target{};
 std::atomic<Motion> motion{};
 std::atomic<float> maxBodyAngle{};
-std::atomic<unsigned> limitedFrames{};
+std::atomic<unsigned> limitedFrames{},branchMask{},ribMask{};
+std::atomic<float> branchPeak[3]{},ribPeak[3]{},sidePeak[3]{};
 ULONGLONG lastSignal{};
 std::atomic<ULONGLONG> deadline{};
 std::atomic<unsigned> helpers{},unpaired{};
@@ -69,6 +70,20 @@ bool findArm(vise::NativeHandle ped,char side,int* out){
     }
     return true;
 }
+void findShoulder(vise::NativeHandle ped,Map& out){
+    for(int j=0;j<branchCount;j++){
+        char name[64];
+        std::snprintf(name,sizeof name,shoulder[j].name,'r');
+        int r=indexOf(ped,name);
+        std::snprintf(name,sizeof name,shoulder[j].name,'l');
+        int l=indexOf(ped,name);
+        out.branch[j]={r,l};
+    }
+    for(int j=0;j<3;j++){
+        out.rib[j]=indexOf(ped,ribs[j]);
+        out.anchor[j]=indexOf(ped,anchors[j]);
+    }
+}
 // Direct reads are limited to the skeleton supplied by the matched 1.0.2.1
 // pose pass. Do not walk a cached pointer to a skeleton from another tick.
 int gather(void* state,const float* frame,const Record* records){
@@ -76,7 +91,7 @@ int gather(void* state,const float* frame,const Record* records){
     const unsigned posed=read<unsigned>(state,0x1d8);
     auto data=read<const uint8_t*>(state,0);
     if(!data || !frame || !records || !groups || groups>32 || !posed || posed>maxBones)return 10;
-    unsigned total=0,used=0;
+    unsigned total=0,used=0,primary=0;
     for(unsigned g=0;g<groups;g++){
         auto group=read<const uint8_t*>(state,0x18+8*g);
         if(!group)return 11;
@@ -95,6 +110,7 @@ int gather(void* state,const float* frame,const Record* records){
             }else work.bones[total].rest={};
         }
         if(!g){
+            primary=count;
             for(int i=0;i<pairs;i++)
                 if(unsigned(mapping.left[i])>=count || unsigned(mapping.right[i])>=count)return 15;
         }
@@ -103,7 +119,7 @@ int gather(void* state,const float* frame,const Record* records){
     boneCount=total;
     posedCount=posed;
     auto blend=motion.load();
-    return prepare(work,mapping,int(total),frame,records,blend.aim,blend.body);
+    return prepare(work,mapping,int(total),frame,records,blend.aim,blend.body,int(primary));
 }
 int checkedGather(void* s,const float* f,const Record* r){
     __try {return gather(s,f,r);}
@@ -124,6 +140,13 @@ void pose(void* state,const float* frame,const Record* records){
         if(work.shoulderError>maxShoulderError.load())maxShoulderError=work.shoulderError;
         if(work.bodyAngle>maxBodyAngle.load())maxBodyAngle=work.bodyAngle;
         if(work.limited)++limitedFrames;
+        branchMask=work.branchMask;
+        ribMask=work.ribMask;
+        for(int j=0;j<3;j++){
+            if(work.branchDegrees[j]>branchPeak[j].load())branchPeak[j]=work.branchDegrees[j];
+            if(work.sideMm[j]>sidePeak[j].load())sidePeak[j]=work.sideMm[j];
+            if(work.ribDegrees[j]>ribPeak[j].load())ribPeak[j]=work.ribDegrees[j];
+        }
         ++applied;
     }else{
         failure=result;
@@ -161,6 +184,7 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         deadline=0;
         Map fresh{};
         if(!findArm(id,'r',fresh.right) || !findArm(id,'l',fresh.left)){failure=20;return;}
+        findShoulder(id,fresh);
         if(busy.test_and_set())return;
         lastSignal=0;
         mapping=fresh;
@@ -198,6 +222,13 @@ void VISE_CALL tick(void*,double dt){
         helpers.load(),unpaired.load(),double(maxWristError.exchange(0)),double(maxShoulderError.exchange(0)),double(blend.body),
         double(maxBodyAngle.exchange(0)),limitedFrames.exchange(0));
     host.log(VISE_LOG_INFO,line);
+    if(seen!=lastSeen){
+        std::snprintf(line,sizeof line,"[DTshoulder] mask=%04X clavicleDeg=%.2f scapulaDeg=%.2f skelScapulaDeg=%.2f ribs=%X upperMidLowDeg=%.2f/%.2f/%.2f deltoidSideLatMm=%.2f/%.2f/%.2f",
+            branchMask.load(),branchPeak[0].exchange(0),branchPeak[1].exchange(0),branchPeak[2].exchange(0),
+            ribMask.load(),ribPeak[0].exchange(0),ribPeak[1].exchange(0),ribPeak[2].exchange(0),
+            sidePeak[0].exchange(0),sidePeak[1].exchange(0),sidePeak[2].exchange(0));
+        host.log(VISE_LOG_INFO,line);
+    }
     lastSeen=seen.load();
     if(failure!=17)failure=0;
 }

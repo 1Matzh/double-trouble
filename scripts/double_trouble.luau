@@ -364,7 +364,7 @@ local function mirrorFrame(hand,seconds)
         else hand.exitTime=math.max(0,(hand.exitTime or 0)-seconds) end
         local mode=if aiming then "aim" elseif hand.exitTime>0 or hand.released then "release"
             elseif hand.walking then "walk" else true
-        vise.events.emit("double_trouble:es9",mode)
+        vise.events.emit("double_trouble:es9",if aiming or hand.exitTime>0 then "aim" else true)
         if mode~=hand.mode then
             hand.mode=mode
             log(string.format("ES9 mode=%s task=%s input=%s speed=%.2f",
@@ -625,4 +625,4 @@ vise.on_tick(function(dt)
         if ok and selected~=pairsByFamily.long[3] then pcall(releaseHand) end
     end
 end)
-log("0.6.0-dev VISE ES9 FK stride + trigger release")
+log("0.6.0-dev VISE ES9 FK shoulder branches")

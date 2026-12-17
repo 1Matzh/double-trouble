@@ -289,23 +289,23 @@ trigger=true
 tick(1/60)
 trigger=false
 tick(1/60)
-assert(mode=="release" and aiming)
+assert(mode=="aim" and aiming)
 for _=1,20 do tick(1/60) end
-assert(mode=="release")
+assert(mode==true)
 trigger=true
 tick(1/60)
 assert(mode=="aim")
 trigger,aiming=false,false
 tick(1/60)
-assert(mode=="release")
+assert(mode=="aim")
 for _=1,16 do tick(1/60) end
 assert(mode==true and enabled)
 speed=1.2
 tick(1/60)
-assert(mode=="walk")
+assert(mode==true)
 speed=.12
 tick(1/60)
-assert(mode=="walk")
+assert(mode==true)
 speed=0
 tick(1/60)
 assert(mode==true)

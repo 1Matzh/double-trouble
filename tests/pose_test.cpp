@@ -86,7 +86,64 @@ static void motionTests(){
     assert(oldPeak>10 && newPeak<.01f);
     std::printf("Synthetic stride peak error %.3f -> %.3f mm\n",oldPeak,newPeak);
 }
+static void shoulderTests(){
+    static Scratch rig{};
+    Map map{};
+    constexpr int count=39+2*branchCount+3;
+    Record channels[count]{};
+    float raw[4*count]{};
+    std::memset(raw,0xff,16);
+    for(int i=0;i<count;i++){
+        rig.slot[i]=i;
+        rig.bones[i] = {{{0,0,0,1},{},{1,1,1,1}},0};
+        if(!i)continue;
+        raw[4*i+3]=1;
+        channels[i].rot=uint16_t(4*i);
+        if(i>38)continue;
+        bool left=i<=19;
+        int j=(i-1)%19;
+        (left?map.left:map.right)[j]=i;
+        rig.bones[i].parent=j==0?0:i-1;
+        rig.bones[i].rest.p.x=left?-.08f:.08f;
+    }
+    for(int j=0;j<branchCount;j++){
+        int a=39+j*2,b=a+1,k=shoulder[j].parent;
+        map.branch[j]={a,b};
+        rig.bones[a].parent=k<0?map.right[k==upperArm?1:0]:map.branch[k].right;
+        rig.bones[b].parent=k<0?map.left[k==upperArm?1:0]:map.branch[k].left;
+        if(k<=spine4){
+            map.anchor[spine4-k]=0;
+            rig.bones[a].parent=rig.bones[b].parent=0;
+            rig.bones[a].rest.p.x=.1f;
+            rig.bones[b].rest.p.x=-.1f;
+        }
+        raw[a*4+1]=.6f;
+        raw[a*4+3]=.8f;
+        raw[b*4]=.6f;
+        raw[b*4+3]=.8f;
+    }
+    for(int j=0;j<3;j++){
+        int i=map.rib[j]=count-3+j;
+        raw[i*4+2]=.6f;
+        raw[i*4+3]=.8f;
+    }
+    assert(!prepare(rig,map,count,raw,channels));
+    assert(rig.branchMask==0xffffff && rig.ribMask==7);
+    for(auto pair:map.branch){
+        assert(!std::memcmp(rig.frame+3*pair.right,raw+4*pair.right,16));
+        assert(std::abs(rig.local[pair.left].q.y+.6f)<.0001f);
+    }
+    for(int i:map.rib)assert(!std::memcmp(rig.frame+3*i,raw+4*i,16));
+    assert(rig.ribDegrees[0]>70 && rig.branchDegrees[1]>0);
+    rig.slot[map.branch[2].left]=-1;
+    rig.bones[map.branch[1].left].parent=0;
+    assert(!prepare(rig,map,count,raw,channels));
+    assert(rig.branchMask==(0xffffffu ^ 6u ^ (1u<<15)));
+    assert(!prepare(rig,map,count,raw,channels,0,0,39));
+    assert(!rig.branchMask && !rig.ribMask);
+}
 int main(){
+    shoulderTests();
     motionTests();
     constexpr int count=39;
     Map m{};

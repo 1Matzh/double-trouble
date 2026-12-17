@@ -9,7 +9,7 @@ O script **0.6.0-dev** usa o catálogo 0.5.9. O item do mod fica na mão dominan
 | Dual Wield - Curtas | Girardi ES9 | 2 e 3 |
 | Dual Wield - Longas | Girardi Super400 | 9 e 10 |
 
-O teste principal é com a ES9. Já foi possível ver as duas pistolas juntas. O complemento experimental espelha a pose da direita para a esquerda em 19 pares de ossos durante o Dual Wield de curtas com a ES9. O script suspende o espelhamento ao detectar a mão ocupada ou a troca de lado. A segunda arma não dispara de forma independente. Há falhas conhecidas de visibilidade, seleção e ícone. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
+O teste principal é com a ES9. Já foi possível ver as duas pistolas juntas. O complemento experimental espelha a pose da direita para a esquerda em 19 pares do braço e da mão e até 24 pares auxiliares do ombro e das costas durante o Dual Wield de curtas com a ES9. O script suspende o espelhamento ao detectar a mão ocupada ou a troca de lado. A segunda arma não dispara de forma independente. Há falhas conhecidas de visibilidade, seleção e ícone. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
 
 **Faça backup dos saves antes de instalar.** O VISE registra as duas opções no próximo salvamento da história. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
 
