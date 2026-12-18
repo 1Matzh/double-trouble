@@ -1,7 +1,7 @@
 param(
     [ValidateSet('ativar','desativar','status','jogar')][string]$Acao='status',
     [string]$Vodka=$env:VODKA_DIR,
-    [string]$Mods=(Join-Path $PSScriptRoot 'runtime/mods')
+    [string]$Mods=(Join-Path $PSScriptRoot 'runtime-vodka/mods')
 )
 $ErrorActionPreference='Stop'
 if ($Acao -eq 'jogar') {

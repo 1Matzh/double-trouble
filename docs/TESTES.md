@@ -154,3 +154,95 @@ Diferença máxima entre as origens dos ossos após reflexão no plano local, em
 | Lateral inferior (BM_Spine2) | 12,9 mm | 0,6 mm |
 
 O jogador confirmou que os dois lados ficaram iguais na caminhada. Os observadores temporários foram retirados. A saída da mira permanece pendente de uma etapa separada.
+
+## Inclusão manual pelo F3 no Vodka 0.7.7
+
+O launcher exclui caminhos com um diretório chamado `runtime`. A pasta adicional passou para `runtime-vodka/mods`. Os cinco arquivos do catálogo foram verificados no novo caminho. A caminhada sem mira com os 24 pares auxiliares foi aprovada visualmente antes desta mudança.
+
+O teste simulado cobre F3 entre amostras, ausência de entrega e de novo registro sem a tecla, troca de save, morte, inventário de missão, catálogo indisponível, itens já equipados e nova tentativa após recusa parcial. A aceitação pelo VISE não comprova visibilidade no armeiro.
+
+O jogador confirmou a inclusão pelo F3 usando o launcher e salvou em outro espaço. O save original foi preservado. Ainda falta verificar a persistência ao recarregar.
+
+## Alternância dos braços com a ES9
+
+O script agora transmite o estado de caminhada e corrida ao complemento. A correção mede o arco do pulso direito a partir do ombro no referencial do peito. Após detectar dois extremos do balanço, gira o braço esquerdo em torno do ombro para o lado oposto do arco. A mão e os dedos mantêm a pose relativa do quadro atual. A correção perde força ao parar ou sustentar um gesto.
+
+Os testes sintéticos cobrem caminhada, corrida e gesto sustentado a 30, 60 e 144 Hz. No jogo, testar sem mirar em linha reta, alternar caminhada e corrida, parar e passar por uma loja. Em `vise.log`, comparar `[DTstride]` e `pose FK`. O contador `alternating` registra quantas avaliações detectaram o ciclo. O valor deve cair a zero com a mão imóvel. Ainda falta validar os movimentos reais.
+
+## Comparação da passada com F4
+
+Na primeira versão, o jogo registrou 3.165 avaliações espelhadas. Houve intervalos em movimento sem detecção de alternância. O jogador observou oscilação lateral do pulso e momentos de sincronismo na corrida.
+
+A segunda versão acompanha o cotovelo em relação ao ombro. Usa amostras temporizadas das rotações do braço, antebraço e mão. F4 alterna entre o atraso de meio ciclo e a leitura do ciclo em ordem inversa. A pose relativa dos dedos continua atual.
+
+Em simulação com flexão do cotovelo defasada em um quarto de ciclo, o desvio máximo da ponta de um antebraço de 26 cm em relação à referência de meio ciclo ficou abaixo de 1,2 mm no modo padrão e próximo de 163 mm no reverso. Esses valores descrevem o modelo sintético a 30, 60 e 144 Hz. No jogo, comparar os dois modos em linha reta durante caminhada e corrida. O log registra o tempo do passo em DTstride e a amplitude lateral em milímetros em lateral mm L/R. A última coluna mede o pulso em relação ao cotovelo.
+
+## Oscilação lateral e início da corrida
+
+Na partida com F4, o último contador registrou 3.919 de 3.919 avaliações espelhadas. Os registros antigos não separavam corrida e caminhada. Para comparar, foram usados os intervalos laterais cujo registro DTstride anterior indicava movimento, mesmo modo e pelo menos 20 avaliações alternadas. Separação aproximada pelo maior tempo de passo no intervalo, com corte em 350 ms. Os dois registros têm janelas independentes.
+
+| Modo e cadência | Janelas | Cotovelo E/D (mm) | Pulso E/D (mm) | Pulso relativo ao cotovelo E/D (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| Alternado lento | 37 | 34/31 | 55/41 | 34/20 |
+| Alternado rápido | 23 | 119/101 | 260/174 | 213/186 |
+| Reverso lento | 4 | 55/38 | 80/72 | 59/55 |
+| Reverso rápido | 8 | 116/101 | 298/204 | 231/216 |
+
+São amplitudes médias, sem identificação de picos entre quadros nem comprovação de interferência de IK. O complemento substitui a pose local da esquerda antes da avaliação do esqueleto. O teste sintético com entradas esquerdas diferentes produziu rotações de saída idênticas nos dois casos.
+
+A revisão mede o deslocamento lateral dos segmentos em relação ao corpo, preserva o arco alternado e limita a variação do atraso. Usa inicialmente 450 ms andando e 260 ms correndo. O estado de corrida é estimado pela velocidade, com entrada acima de 2,8 m/s e saída abaixo de 2,3 m/s. O campo alternating agora conta avaliações com mistura de movimento ativa, inclusive durante a aquisição da cadência. Validar no jogo partidas do repouso, aceleração, curvas e o gesto perto de lojas.
+
+## Regressão da compensação lateral
+
+Na partida seguinte, todas as 38 janelas de amplitude foram do modo alternado. O script já registrava a velocidade por categoria. As médias anteriores por cadência são apenas referências aproximadas.
+
+| Movimento | Janelas | Cotovelo E/D (cm) | Pulso E/D (cm) | Pulso relativo ao cotovelo E/D (cm) |
+| --- | ---: | ---: | ---: | ---: |
+| Caminhada | 22 | 16,9/4,5 | 32,3/5,4 | 17,8/4,0 |
+| Corrida | 16 | 19,9/10,6 | 32,9/20,1 | 27,2/20,6 |
+
+A compensação lateral por segmento foi removida. A arrancada e a transição gradual de cadência continuam ativas. Com a mesma pose local direita e diferentes rotações do tronco, o teste sintético confirmou saídas locais idênticas no braço esquerdo. Ainda falta repetir a medição no jogo.
+
+## Passada oposta pela pose das pernas
+
+A consulta de leitura do VISE examinou 13 combinações de dicionário e clipe em 596 amostras da partida. Os dicionários de arma curta de uma mão para caminhada, corrida e repouso apareceram carregados em 578 delas. Nenhum dos 13 candidatos indicou reprodução ou tempo diferente de zero nas consultas a IS_ENTITY_PLAYING_ANIM e GET_ENTITY_ANIM_CURRENT_TIME. Isso não exclui outros clipes ou outras interfaces do motor. O script de leitura foi retirado.
+
+O modo padrão usa o complemento nativo do VISE para ler a pose das coxas, joelhos e pés durante a avaliação do esqueleto. Compara a posição de cada perna com o reflexo da outra, no referencial da pelve. Procura a passada oposta mais recente sem voltar no tempo entre amostras selecionadas. O quadro escolhido fornece a pose da direita para o espelhamento, incluindo clavícula, braço, antebraço, dedos e auxiliares. O lado direito enviado ao jogo permanece original. Não há atraso fixo por velocidade, mistura de quadros ou correção angular nesse caminho. O F4 ainda oferece o reverso anterior para comparação.
+
+No teste local da seleção de quadros, as posições coletadas estavam no referencial da personagem. O seletor encontrou uma correspondência em 815 de 873 amostras abaixo ou iguais a 2,8 m/s e em 503 de 506 acima desse limite. A diferença de tempo média foi de 453 e 246 ms, respectivamente. A execução nativa usa o referencial da pelve e precisa de verificação separada. Sem correspondência válida, inclusive no início, espelha a pose corrente. Parar, entrar na mira ou sair da dupla descarta o histórico.
+
+A linha DTstride legPhase registra avaliações com um quadro anterior selecionado e o maior intervalo observado na janela. O contador mirrored do DTpose inclui também os quadros em que só havia a pose corrente. Os testes sintéticos verificam a escolha de uma amostra inteira, inclusive um dedo com movimento independente, a preservação da direita e o descarte do histórico ao parar.
+
+### Primeiro teste no jogo com a fase das pernas
+
+Até a leitura de 831 avaliações, as 831 foram espelhadas sem erro no complemento. O contador inclui os quadros com a pose corrente. Na transição de corrida para caminhada, o maior intervalo entre a pose corrente e a amostra selecionada passou de 284 ms para 479 ms e depois 645 ms em janelas sucessivas. Esses máximos não medem a diferença entre quadros consecutivos.
+
+| Modo | Janelas | Amplitude média do cotovelo E/D | Amplitude média do pulso E/D |
+| --- | ---: | ---: | ---: |
+| Caminhada | 15 | 5,1 / 5,0 cm | 5,9 / 5,7 cm |
+| Corrida | 10 | 10,9 / 10,1 cm | 23,7 / 17,0 cm |
+
+O jogador percebeu melhora com trancos nas transições. A comparação com versões anteriores envolve percursos diferentes. Para distinguir saltos na escolha da amostra de retornos à pose corrente, registrar a sequência de quadros selecionados durante as mudanças de ritmo. Nenhuma suavização adicional foi aplicada.
+
+## Reprodução sequencial e teste de conversão de clipes
+
+O seletor antigo buscava a pose de menor erro em cada avaliação. Quando os pés se cruzavam, podia escolher a mesma amostra por vários quadros ou abandonar o histórico e voltar à pose corrente. Agora a busca estima a distância até o passo oposto. A leitura avança uma amostra por avaliação e só altera essa distância após confirmações consecutivas. A correção consome zero ou duas amostras em uma avaliação, sem interpolar as rotações.
+
+Reprodução local das mesmas 1.379 amostras de pés e joelhos. Quatro sequências contínuas, com 1.375 mudanças de quadro. Os eventos contam a diferença de índice da origem da pose, incluindo as entradas no histórico.
+
+| Medida | Antes | Depois |
+| --- | ---: | ---: |
+| Repetições | 164 | 37 |
+| Avanços maiores que um quadro | 105 | 35 |
+| Maior avanço | 20 | 2 |
+| Recuos, incluindo a aquisição inicial | 8 | 3 |
+
+Os três recuos restantes correspondem à primeira escolha da passada anterior em cada trecho longo. A aquisição aguarda um mínimo entre amostras disponíveis. Com isso, os quadros com passado selecionado caíram de 1.318 para 1.297. Ainda pode haver sincronismo ou tranco na partida do repouso. O teste usa coordenadas da personagem e ainda precisa de confirmação no jogo em coordenadas da pelve.
+
+A linha DTstride informa locks (primeira escolha), next (avanço normal), holds (repetição) e skips (avanço de dois quadros). Testar em modo alternado, saindo do repouso, caminhando por dez segundos, acelerando até correr e voltando à caminhada sem parar.
+
+### Conversão fora da partida
+
+O leitor local de dicionários de Rage Tools VI, baseado em SixNG, conseguiu decodificar seis clipes de anim.rpf. Com o esqueleto feminino de 596 ossos, foi possível gerar em memória as rotações espelhadas de 19 articulações em 816 instantes ao todo. Caminhada e corrida genéricas com arma curta de uma mão têm 94 e 79 instantes principais, respectivamente. O teste também incluiu repouso e três clipes de combate com pistola. Os arquivos originais ficaram intactos.
+
+O teste não identifica quais desses clipes a locomoção escolhe, nem produz um dicionário ZCD pronto para o jogo. Para substituir a leitura do histórico será preciso vincular os clipes convertidos ao estado exclusivo da dupla, com a fase e as transições do jogo. A versão instalada ainda usa o histórico.

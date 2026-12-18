@@ -59,34 +59,18 @@ local attempted=vise.hot.take() or {}
 vise.hot.keep(function() return attempted end)
 local unlockName="Double Trouble"
 local unlockToken="DT1:893068AE,62725AA5"
-local function saveUnlocks(s)
-    if s.unlocked or s.ticks%8~=0 or s.ticks<40 then return end
-    local generation,payload,err=vise.gameui.save_get(unlockName)
-    if type(generation)~="number" or generation~=attempted.generation or err then return end
-    if payload==unlockToken then
-        log("armory unlocks restored generation="..generation)
-        s.unlocked=true
-    elseif payload~=nil then
-        log("armory unknown save version preserved")
-        s.unlocked=true
-    else
-        local ok,reason=vise.gameui.save_set(unlockName,generation,unlockToken)
-        if ok then
-            log("armory unlocks staged for next story save generation="..generation)
-            s.unlocked=true
-        elseif not s.saveWarning then
-            log("armory unlock pending "..tostring(reason))
-            s.saveWarning=true
-        end
+local function feedback(message)
+    log(message)
+    if vise.native.resolve("VISE::_SHOW_HINT") then
+        pcall(vise.native.call,"VISE::_SHOW_HINT","buf,buf,f32,u32,u32,u32,u32->i32",
+            buffer.fromstring("Double Trouble\0"),buffer.fromstring(message.."\0"),4,0,0,0,0)
     end
 end
 local function receipt(inventory,family)
     return "armory_"..tostring(inventory).."_"..family
 end
 
-local function remember(key,status)
-    attempted[key]=status
-end
+
 local function validated()
     if not keyValid(0x362C337E) or category(0x362C337E)~="short" then return "control" end
     for _,pair in ipairs(variants) do
@@ -101,63 +85,51 @@ local function validated()
     return nil
 end
 
-local function storeNext(s,ped,inventory,slots)
-    if s.done and (s.unlocked or s.blocked) then return end
-    s.ticks+=1
-    if s.ticks<s.waitTicks or s.ticks%4~=0 then return end
-    if not vise.native.call("ENTITY::DOES_ENTITY_EXIST","h->b",ped) then return end
+-- One synchronous request. Never carry a key press across loads or characters.
+local function requestArmory(ped,inventory,slots,selected,held)
+    local generation,payload,err=vise.gameui.save_get(unlockName)
+    if err or type(generation)~="number" or generation~=attempted.generation
+        or not vise.native.call("ENTITY::DOES_ENTITY_EXIST","h->b",ped) then
+        return feedback("Aguarde o carregamento e pressione F3 novamente.")
+    end
     local reason=validated()
     if reason then
-        if s.blocked~=reason then log("armory blocked: "..reason) end
-        s.blocked=reason
-        if s.ticks>=240 then s.done=true end
-        return
+        log("armory blocked: "..reason)
+        return feedback("Catálogo indisponível. Confira ViceRPF e VISE.")
     end
-    saveUnlocks(s)
-    if s.done then return end
-    local family,id=variants[s.index][1],variants[s.index][2]
-    local key=receipt(inventory,family)
-    local present,count,has=owns(ped,inventory,id)
-    for _,point in ipairs({0,1,2,3,9,10}) do
-        if slots[point]==id then present=true end
-    end
-    if present then
-        s.rejected=0
-        remember(key,"seen")
-        log(string.format("armory %s owned count=%d has=%s",family,count,tostring(has)))
-        s.index+=1
-        s.pending=nil
-        s.done=s.index>#variants
-        return
-    end
-    -- A stored item can be absent from both ped queries until equipped.
-    -- An accepted request prevents duplicate deliveries, but is not proof of ownership.
-    if attempted[key] then
-        if s.pending and s.ticks-s.pending<12 then return end
-        log("armory "..family.." receipt="..tostring(attempted[key]).." skipped repeat")
-        s.index+=1
-        s.pending=nil
-        s.done=s.index>#variants
-        return
-    end
-    -- VISE fit 3 stores the item without changing equipped slots.
-    local result=vise.native.call("VISE::_GIVE_ITEM_TO_PED","h,u32,i32,i32->i32",ped,id,1,3)
-    log("armory "..family.." store request="..tostring(result))
-    if result==1 then
-        s.rejected=0
-        remember(key,"accepted")
-        s.pending=s.ticks
-    else
-        s.rejected=(s.rejected or 0)+1
-        if s.rejected<3 then
-            s.ticks=s.waitTicks-8
+    local added,failed=0,0
+    for _,pair in ipairs(variants) do
+        local family,id=pair[1],pair[2]
+        local key=receipt(inventory,family)
+        local present=owns(ped,inventory,id) or selected==id or held==id
+        for _,slot in pairs(slots) do
+            if slot==id then present=true end
+        end
+        -- Stored items can report zero even after an accepted request.
+        if present or attempted[key]=="accepted" then
+            log("armory "..family.." skipped repeat")
         else
-            log("armory "..family.." refused; continuing")
-            s.rejected=0
-            s.index+=1
-            s.done=s.index>#variants
+            local result=vise.native.call("VISE::_GIVE_ITEM_TO_PED","h,u32,i32,i32->i32",ped,id,1,3)
+            log("armory "..family.." store request="..tostring(result))
+            if result==1 then
+                attempted[key]="accepted"
+                added+=1
+            else
+                failed+=1
+            end
         end
     end
+    if failed>0 then return feedback("Inclusão incompleta. Tente F3 novamente.") end
+    if payload==nil then
+        local ok,why=vise.gameui.save_set(unlockName,generation,unlockToken)
+        if not ok then
+            log("armory save failed "..tostring(why))
+            return feedback("Falha ao registrar no save. Tente F3 novamente.")
+        end
+    elseif payload~=unlockToken then
+        log("armory unknown save version preserved")
+    end
+    feedback(if added>0 then "Pedido aceito. Confira o armeiro e salve a partida." else "Opções já presentes ou solicitadas nesta partida.")
 end
 
 -- Each catalog entry is a native duplicate of one spec. Never substitute
@@ -264,8 +236,8 @@ local function sampleGrip(hand,stage)
     end
     local _,_,base=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",hand.weapon,0,0,0)
     local _,_,tip=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",hand.weapon,1,0,0)
-    log(string.format("pose %s leftX=%.3f right=%.3f,%.3f,%.3f pitch=%.1f index=%.1f ring=%.1f leftIndex=%.1f leftRing=%.1f",
-        stage,lx,x,y,z,math.deg(math.asin(math.clamp(tip-base,-1,1))),span(0x48509005),span(0xD21B25F4),
+    log(string.format("pose %s leftX=%.3f leftYZ=%.3f,%.3f right=%.3f,%.3f,%.3f pitch=%.1f index=%.1f ring=%.1f leftIndex=%.1f leftRing=%.1f",
+        stage,lx,ly,lz,x,y,z,math.deg(math.asin(math.clamp(tip-base,-1,1))),span(0x48509005),span(0xD21B25F4),
         leftSpan(0x05280537),leftSpan(0x4A5811E6)))
 end
 local function releaseHand()
@@ -331,6 +303,34 @@ local function pinGrip(h,fit)
         fit[1],fit[2],fit[3],fit[4],fit[5],fit[6]))
 end
 
+local reversePlay=false
+local function lateralRange(hand,seconds)
+    local t=hand.range
+    if not t then
+        t={elapsed=0,next=0,low={},high={}}
+        hand.range=t
+    end
+    t.elapsed+=seconds
+    if t.elapsed<t.next then return end
+    t.next+=.06
+    local function lateral(tag)
+        local x,y,z=vise.native.call("PED::GET_PED_BONE_COORDS","h,i32,v3->v3",hand.ped,tag,0,0,0)
+        local side=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",hand.ped,x,y,z)
+        return side*1000
+    end
+    local le,re=lateral(0x052EA8FA),lateral(0xB409B89D-4294967296)
+    local lw,rw=lateral(sides.left.tag),lateral(sides.right.tag)
+    for i,value in ipairs({le,re,lw,rw,lw-le,rw-re}) do
+        t.low[i]=math.min(t.low[i] or value,value)
+        t.high[i]=math.max(t.high[i] or value,value)
+    end
+    if t.elapsed>=1 then
+        local function span(i) return t.high[i]-t.low[i] end
+        log(string.format("lateral mm L/R reverse=%s elbow=%.1f/%.1f wrist=%.1f/%.1f relative=%.1f/%.1f run=%s",
+            tostring(reversePlay),span(1),span(2),span(3),span(4),span(5),span(6),tostring(hand.running)))
+        hand.range=nil
+    end
+end
 local aimControl=vise.joaat("INPUT_AIM")
 local function mirrorFrame(hand,seconds)
     local ped=hand.ped
@@ -348,6 +348,11 @@ local function mirrorFrame(hand,seconds)
     if side=="right" and hand.target=="left" then
         if hand.gripVersion~=2 then pinGrip(hand,leftES9) end
         hand.signalled=true
+        if vise.input.just_pressed("F4") then
+            reversePlay=not reversePlay
+            hand.range=nil
+            feedback(if reversePlay then "F4 - Ciclo reverso" else "F4 - Passo alternado")
+        end
         local taskAim=vise.native.call("PED::_IS_PED_AIMING","h->b",ped)
             or vise.native.call("PLAYER::IS_PLAYER_FREE_AIMING","i32->b",0)
         local pressed=vise.native.call("PAD::IS_CONTROL_PRESSED","i32,u32->b",0,aimControl)
@@ -359,12 +364,17 @@ local function mirrorFrame(hand,seconds)
         local aiming=taskAim and not hand.released
         local speed=vise.native.call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)
         hand.walking=speed>(if hand.walking then 0.08 else 0.18)
+        hand.running=speed>(if hand.running then 2.3 else 2.8)
         if aiming then hand.exitTime=0
         elseif hand.aiming then hand.exitTime=0.24
         else hand.exitTime=math.max(0,(hand.exitTime or 0)-seconds) end
         local mode=if aiming then "aim" elseif hand.exitTime>0 or hand.released then "release"
-            elseif hand.walking then "walk" else true
-        vise.events.emit("double_trouble:es9",if aiming or hand.exitTime>0 then "aim" else true)
+            elseif hand.running then "run" elseif hand.walking then "walk" else true
+        vise.events.emit("double_trouble:es9",if aiming or hand.exitTime>0 then "aim"
+            elseif mode=="run" then (if reversePlay then "runReverse" else "run")
+            elseif mode=="walk" then (if reversePlay then "reverse" else "walk") else true)
+        if mode~=hand.mode then hand.range=nil end
+        if mode=="walk" or mode=="run" then pcall(lateralRange,hand,seconds) else hand.range=nil end
         if mode~=hand.mode then
             hand.mode=mode
             log(string.format("ES9 mode=%s task=%s input=%s speed=%.2f",
@@ -381,7 +391,7 @@ local function mirrorFrame(hand,seconds)
             if hand.aimFrames==15 or hand.aimFrames==60 then pcall(sampleGrip,hand,"aim") end
         end
         hand.frames+=1
-        if hand.frames%60==12 and hand.frames<600 then
+        if hand.frames%60==12 and (hand.frames<600 or mode=="walk") then
             pcall(sampleGrip,hand,"FK")
         end
     end
@@ -505,7 +515,6 @@ local function checkLife(ped)
         or (valid and vise.native.call("ENTITY::IS_ENTITY_DEAD","h->b",ped)) then
         if not attempted.dead then
             attempted.dead=owner or true
-            attempted.recovering=true
             log("armory paused on death")
         end
         resetSession()
@@ -515,7 +524,7 @@ local function checkLife(ped)
     return true
 end
 
-local function sample()
+local function sample(manual)
     local ped = vise.native.call("PLAYER::PLAYER_PED_ID", "->h")
     if not checkLife(ped) then return end
     local inventory = vise.native.call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED","h->i32",ped)
@@ -529,7 +538,7 @@ local function sample()
             attempted[receipt(previous,pair[1])]=nil
         end
         attempted.dead=nil
-        log("armory respawn; waiting for equipment")
+        log("armory respawn; manual F3 only")
     end
     local selected = vise.native.call("WEAPON::GET_SELECTED_PED_WEAPON", "h->u32", ped)
     local held = vise.native.call("WEAPON::_GET_WIELDED_PED_WEAPON", "h,b->u32", ped, false)
@@ -537,7 +546,7 @@ local function sample()
         if owner then resetSession() end
         owner,last = inventory,nil
         -- Death cleanup can discard an item even after the first ten seconds.
-        session={ped=ped,index=1,ticks=0,waitTicks=if attempted.recovering then 80 else 40}
+        session={ped=ped}
         probe("control", 0x362C337E)
         probe("candidate=short",vise.joaat(proposals.short))
         probe("candidate=long",vise.joaat(proposals.long))
@@ -557,14 +566,13 @@ local function sample()
             local family,id=pair[1],pair[2]
             local slot=string.match(state,string.format("p(%%d+)=%08X/",id))
             if slot or selected==id or held==id then
-                if session.ticks>=session.waitTicks and slot then remember(receipt(inventory,family),"seen") end
+
                 log(string.format("dual wield %s point=%s selected=%s held=%s",family,slot or "-",tostring(selected==id),tostring(held==id)))
             end
         end
         last = state
     end
-    storeNext(session,ped,inventory,slots)
-    if session.done then attempted.recovering=nil end
+    if manual then requestArmory(ped,inventory,slots,selected,held) end
     updatePairs(session,ped,slots,types,selected)
 end
 
@@ -599,9 +607,10 @@ vise.on_tick(function(dt)
         return
     end
     elapsed += if dt > 0 and dt < 1 then dt else 1/60
-    if elapsed>=0.25 then
+    local manual=vise.input.just_pressed("F3")
+    if manual or elapsed>=0.25 then
         elapsed=0
-        local ok,reason=pcall(sample)
+        local ok,reason=pcall(sample,manual)
         if not ok then
             pcall(releaseHand)
             stopped=true
@@ -625,4 +634,4 @@ vise.on_tick(function(dt)
         if ok and selected~=pairsByFamily.long[3] then pcall(releaseHand) end
     end
 end)
-log("0.6.0-dev VISE ES9 FK shoulder branches")
+log("0.6.0-dev VISE ES9 FK shoulder branches | manual armory F3")

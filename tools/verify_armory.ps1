@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Game,[string]$Mods='runtime/mods')
+param([Parameter(Mandatory)][string]$Game,[string]$Mods='runtime-vodka/mods')
 $ErrorActionPreference='Stop'
 $cli=(Get-ChildItem .dev/vr -Filter vicerpf.exe -Recurse).FullName
 $exe="$Game/game_scarlett_master.exe"

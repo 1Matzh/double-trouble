@@ -85,6 +85,138 @@ static void motionTests(){
     }
     assert(oldPeak>10 && newPeak<.01f);
     std::printf("Synthetic stride peak error %.3f -> %.3f mm\n",oldPeak,newPeak);
+    for(int hz:{30,60,144})for(float period:{1.12f,.61f})for(bool rev:{false,true}){
+        float err=0,forearmError=0;
+        Swing swing{};
+        float amplitude=period>1?.18f:.49f;
+        for(int k=0;k<5*hz;k++){
+            double now=1.+double(k)/hz;
+            float a=k>=4*hz?-.65f:amplitude*std::sin(6.2831853f*k/(period*hz));
+            V right=product({std::sin(a/2),0,0,std::cos(a/2)},V{0,.70710678f,0,.70710678f});
+            float flex=k>=4*hz?0.f:.32f*std::cos(6.2831853f*k/(period*hz));
+            V elbow{0,0,std::sin(flex/2),std::cos(flex/2)};
+            std::memcpy(raw+4*map.right[2],&elbow,16);
+            std::memcpy(raw+4,&identity,16);
+            std::memcpy(raw+4*map.right[1],&right,16);
+            assert(!prepare(rig,map,40,raw,channels,0,0,40,&swing,now,true,rev,period<1));
+            assert(!std::memcmp(rig.frame+3*map.right[1],&right,16));
+            V l=turn(rig.poseQ[map.left[1]],mul(n,-1));
+            V r=turn(right,n);
+            if(k>=.04f*hz && k<.14f*hz)assert(l.y*r.y<0);
+            if(k>=2*hz && k<4*hz){
+                assert(swing.locked);
+                assert(!std::memcmp(rig.frame+3*map.right[2],&elbow,16));
+                V leftForearm=turn(rig.poseQ[map.left[2]],mul(n,-1));
+                V expected=reflect(turn(product(right,elbow),n),n);
+                // The desired arm is half a cycle ahead in both joint angles.
+                expected.y=-expected.y;
+                V diff=sub(expected,leftForearm);
+                forearmError=std::fmax(forearmError,260*std::sqrt(dot(diff,diff)));
+                err=std::fmax(err,std::abs(l.y+r.y));
+                assert(rig.wristError<.01f);
+            }
+            if(k==5*hz-1){
+                std::printf("%d %.2f reverse %d peak %.4f forearm mm %.2f\n",hz,period,int(rev),err,forearmError);
+                assert(err<.015f);
+                if(!rev)assert(forearmError<5.f);
+            }
+            if(k>4.4*hz)assert(!swing.locked && std::abs(l.y-r.y)<.001f);
+        }
+    }
+    std::puts("Opposite walk/run and sustained gesture OK at 30/60/144 Hz");
+    // Two identical right arms, unrelated animated inputs on the left.
+    // Compare a rotating chest with a fixed one. For identical local right
+    // inputs, torso rotation must not inject a second local left rotation.
+    // Switch from walk to run mid-stride.
+    Swing a{},b{};
+    float phase=0,prevDelay=0;
+    for(int k=0;k<200;k++){
+        bool run=k>=80;
+        phase+=6.2831853f/(30*(run?.52f:.9f));
+        float yaw=.28f*std::sin(phase+.5f);
+        V chest{0,0,std::sin(yaw),std::cos(yaw)};
+        float arc=(run?.26f:.11f)*std::sin(phase);
+        V upper=product({std::sin(arc),0,0,std::cos(arc)},V{0,.70710678f,0,.70710678f});
+        float bend=.35f+.12f*std::cos(phase);
+        V fore{0,0,std::sin(bend),std::cos(bend)};
+        std::memcpy(raw+4,&chest,16);
+        std::memcpy(raw+4*map.right[1],&upper,16);
+        std::memcpy(raw+4*map.right[2],&fore,16);
+        V reference[3]{};
+        for(int pass=0;pass<2;pass++){
+            std::memcpy(raw+4,pass?&identity:&chest,16);
+            for(int j=1;j<=3;j++)std::memcpy(raw+4*map.left[j],pass?&chest:&identity,16);
+            assert(!prepare(rig,map,40,raw,channels,0,0,40,pass?&b:&a,1.+k/30.,true,false,run));
+            for(int j=1;j<=3;j++){
+                V left=rig.poseQ[map.left[j]];
+                if(!pass)reference[j-1]=left;
+                else assert(!std::memcmp(&reference[j-1],&left,16));
+            }
+        }
+        if(k)assert(std::abs(a.delay-prevDelay)<.019f);
+        prevDelay=a.delay;
+    }
+    std::puts("Left input isolation and chest-relative walk/run invariance OK");
+    // The live phase path takes whole poses from the opposite footfall.
+    // Vary frame rate and stride length independently of the speed flag.
+    static LegPhase legs;
+    // Change gait twice, including a crossing without a usable match.
+    // After acquisition never seek backwards or fall back to the current pose.
+    double lastSample=0;
+    float cycleAngle=0;
+    for(int k=0;k<600;k++){
+        int period=(k>=120 && k<360)?16:28;
+        cycleAngle+=6.2831853f/period;
+        Step step{{0,std::sin(cycleAngle),0,0},{0,.4f*std::cos(cycleAngle),0,0}};
+        if(k==139 || k==379)step={};
+        auto sample=legs.capture(step,1.+k/30.);
+        if(!sample){assert(!lastSample && k<28);continue;}
+        if(lastSample){
+            double advance=30*(sample->time-lastSample);
+            assert(advance>=0 && advance<2.001 && std::abs(advance-legs.advance)<.001);
+        }
+        if(k==139 || k==379)assert(legs.advance==1);
+        if(k==110 || k==350 || k==590)assert(legs.offset==period/2);
+        lastSample=sample->time;
+    }
+    map.thigh={43,40};map.knee={44,41};map.foot={45,42};
+    Record channels46[46]{};
+    float data[46*4]{};
+    std::memcpy(channels46,channels,sizeof channels);
+    std::memcpy(data,raw,sizeof raw);
+    for(int i=40;i<46;i++){
+        rig.slot[i]=i;
+        bool hip=(i-40)%3==0;
+        rig.bones[i].parent=hip?0:i-1;
+        rig.bones[i].rest={identity,hip?V{i<43?-.1f:.1f,0,0,0}:V{0,0,-.4f,0},{1,1,1,1}};
+        channels46[i].rot=uint16_t(i*4);
+        data[i*4+3]=1;
+    }
+    for(int cycle:{16,28,60}){
+        legs.reset();
+        for(int k=0;k<cycle*4;k++){
+            float a=k*6.2831853f/cycle;
+            for(int side=0;side<2;side++){
+                float sign=side?1.f:-1.f;
+                float t=sign*.25f*std::sin(a),c=sign*.18f*std::cos(a);
+                V q{std::sin(t),0,0,std::cos(t)},bent{std::sin(c),0,0,std::cos(c)};
+                std::memcpy(data+4*(40+3*side),&q,16);
+                std::memcpy(data+4*(41+3*side),&bent,16);
+            }
+            float f=.001f*k;
+            V finger{0,std::sin(f),0,std::cos(f)};
+            std::memcpy(data+4*map.right[5],&finger,16);
+            assert(!prepare(rig,map,46,data,channels46,0,0,46,nullptr,1.+k/(cycle==60?60.:30.),true,false,false,&legs));
+            assert(!std::memcmp(rig.frame+3*map.right[5],&finger,16));
+            if(k>=cycle){
+                assert(std::abs(legs.lag-cycle/(cycle==60?120.f:60.f))<.001f);
+                assert(std::abs(rig.local[map.right[5]].q.y-std::sin(.001f*(k-cycle/2)))<1e-5f);
+            }
+        }
+        assert(!prepare(rig,map,46,data,channels46,0,0,46,nullptr,6.,false,false,false,&legs));
+        assert(!legs.size && !legs.lag);
+    }
+    std::puts("Native leg phase, exact finger frame and unmodified right arm OK");
 }
 static void shoulderTests(){
     static Scratch rig{};

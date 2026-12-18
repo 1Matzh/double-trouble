@@ -86,6 +86,7 @@ constexpr const char* ribs[]={"mh_ribupper","mh_ribmid","mh_riblo"};
 struct Pair { int right=-1,left=-1; };
 struct Map {
     int right[pairs],left[pairs];
+    Pair thigh{},knee{},foot{};
     Pair branch[branchCount]{};
     int anchor[3]={-1,-1,-1};
     int rib[3]={-1,-1,-1};
@@ -113,6 +114,137 @@ struct Motion {
         aim=ramp(aim,aiming,aiming?120.f:75.f);
     }
 };
+// Time-stamped samples in chest space. The elbow tracks cadence even
+// when the forearm folds up and the wrist barely moves while running.
+struct ArmSample { double time; V q[3]; };
+struct Swing {
+    static constexpr int capacity=256;
+    ArmSample history[capacity]{};
+    int head{},size{};
+    float halfCycle{},delay{};
+    bool moving{},fast{};
+    double start{};
+    float initial{};
+    double anchor{};
+    void reset(){
+        moving=fast=initialized=locked=false;
+        size=head=direction=0;
+        angle=peak=weight=halfCycle=delay=prevDt=0;
+        previousTime=0;
+    }
+    double last{},peakTime{},previousTime{},lastMotion{},vertex{};
+    float prevDelta{},prevDt{};
+    V prior{};
+    float angle{},peak{},previous{},center{},radius{},weight{};
+    int direction{};
+    bool initialized{},locked{};
+    void update(V arm,V axis,double now,bool walking,ArmSample& out,bool reverse,bool running){
+        V v=sub(arm,mul(axis,dot(arm,axis)));
+        float d=dot(v,v);
+        if(!(d>.0064f && d<1.44f)){reset();return;}
+        v=mul(v,1/std::sqrt(d));
+        float dt=float(now-last);
+        if(!initialized || dt>.20f || dt<0){
+            reset();initialized=true;last=peakTime=lastMotion=now;prior=v;
+            dt=0;
+        }
+        float estimate=running?.26f:.45f;
+        if(walking && (!moving || running!=fast)){
+            if(!moving){
+                start=now;initial=angle;delay=estimate;size=0;
+            }
+            previousTime=0;direction=0;locked=false;peak=angle;
+            peakTime=lastMotion=now;
+        }
+        moving=walking;fast=running;
+        if(!size || now-history[head].time>=.007){
+            head=(head+1)%capacity;
+            history[head]=out;
+            if(size<capacity)++size;
+        }
+        bool repeated=dt<.001f;
+        if(!repeated)last=now;
+        float delta=std::atan2(dot(axis,cross(prior,v)),dot(prior,v));
+        if(!repeated){
+            prior=v;
+            angle+=delta;
+            if(std::abs(delta)>.10f*dt)lastMotion=now;
+            // A pose change, a held gesture or stopping breaks the cycle.
+            if(!walking || std::abs(delta)>.55f || now-peakTime>.90 || now-lastMotion>.16 ||
+               (locked && std::abs(angle-center)>radius*1.9f+.17f)){
+                direction=0;locked=false;previousTime=0;peak=angle;peakTime=now;
+            }
+            if(!direction && std::abs(angle-peak)>.018f)
+                direction=angle>peak?1:-1;
+            if(direction && direction*(angle-peak)>0){
+                peak=angle;peakTime=now;
+                vertex=now;
+            }else if(direction && prevDt>0 && direction*prevDelta>0 && direction*delta<=0){
+                // Interpolate the zero of angular velocity between sample midpoints.
+                float u=prevDelta/prevDt,w=delta/dt;
+                vertex=now-.5*dt+.5*(prevDt+dt)*w/(u-w);
+            }
+            prevDt=dt;
+            prevDelta=delta;
+            if(direction && direction*(peak-angle)>.018f){
+                double half=vertex-previousTime;
+                float span=std::abs(peak-previous);
+                if(previousTime>0 && half>.15 && half<.86 && span>.055f && span<2.3f){
+                    halfCycle=locked?.65f*halfCycle+.35f*float(half):float(half);
+                    anchor=vertex;
+                    float mid=(previous+peak)*.5f;
+                    center=locked ? center+.35f*(mid-center) : mid;
+                    radius=span*.5f;
+                    locked=true;
+                }else locked=false;
+                previous=peak;previousTime=vertex;
+                peak=angle;peakTime=now;direction=-direction;
+                vertex=now;
+            }
+            // A missed extremum should not send both hands back to the same frame.
+            bool active=walking && now-lastMotion<.16 && now-peakTime<.90;
+            weight=std::fmin(1.f,std::fmax(0.f,weight+(active?30.f:-8.f)*dt));
+            float goal=locked?halfCycle:estimate;
+            if(walking)delay+=std::fmax(-.55f*dt,std::fmin(.55f*dt,goal-delay));
+        }
+        if(weight<=0 || delay<=0)return;
+        // Before there is a previous step, oppose the first shoulder excursion.
+        // Fade to the first recorded pose as the history fills.
+        if(now-start<delay){
+            const auto& first=history[(head+capacity-size+1)%capacity];
+            float fade=float(1-(now-start)/delay);
+            float a=std::fmax(-.32f,std::fmin(.32f,initial-angle))*fade;
+            V q=mul(axis,std::sin(.5f*a));
+            q.w=std::cos(.5f*a);
+            for(int j=0;j<3;j++)out.q[j]=mixRotation(out.q[j],product(q,first.q[j]),weight);
+            return;
+        }
+        // At each extremum the other arm is at the opposite extremum.
+        // In reverse mode the sample time decreases between cycle wraps.
+        double lag=delay;
+        if(reverse && locked && now-start>=2*delay)lag=std::fmod(lag+2*(now-anchor),2*lag);
+        double at=now-lag;
+        if(at>=history[head].time){
+            double span=now-history[head].time;
+            if(span>0)for(int j=0;j<3;j++)
+                out.q[j]=mixRotation(out.q[j],history[head].q[j],weight*float(lag/span));
+            return;
+        }
+        int i=head;
+        for(int k=1;k<size;k++){
+            int prev=(i+capacity-1)%capacity;
+            if(history[prev].time<=at){
+                const auto& a=history[prev];
+                const auto& b=history[i];
+                float t=float((at-a.time)/(b.time-a.time));
+                for(int j=0;j<3;j++)
+                    out.q[j]=mixRotation(out.q[j],mixRotation(a.q[j],b.q[j],t),weight);
+                return;
+            }
+            i=prev;
+        }
+    }
+};
 struct Scratch {
     alignas(32) V frame[maxBones*3];
     Record records[maxBones];
@@ -127,6 +259,110 @@ struct Scratch {
     bool limited;
     unsigned branchMask,ribMask;
     float branchDegrees[3],ribDegrees[3],sideMm[3];
+};
+// Compare the game's evaluated legs in pelvis space. Swapping the two
+// legs and reflecting them negates this signature exactly.
+struct Step {
+    V foot,knee;
+    float inner(Step b)const{return dot(foot,b.foot)+dot(knee,b.knee);}
+};
+struct LegPhase {
+    static constexpr int capacity=192;
+    struct Sample {
+        double time;
+        Step step;
+        Tr pose[pairs+branchCount];
+    };
+    Sample frames[capacity];
+    int size{},head{};
+    // advance: -2 first lock, -1 no new sample, 0 hold, 1 next, 2 skip one.
+    int offset{},drift{},advance=-1;
+    float lag{};
+    void reset(){head=size=offset=drift=0;lag=0;advance=-1;}
+    const Sample* capture(Step step,double now){
+        lag=0;
+        advance=-1;
+        if(size && (now<frames[head].time || now-frames[head].time>.20))reset();
+        bool fresh=!size || now-frames[head].time>.004;
+        if(fresh){
+            head=(head+1)%capacity;
+            if(size<capacity)++size;
+        }
+        frames[head].time=now;
+        frames[head].step=step;
+        // The matcher estimates the step length. Playback has its own cursor:
+        // ambiguous feet near a crossing must not randomly seek the arm.
+        int best=0;
+        float cost=1e6f;
+        for(int j=1;j<size;j++){
+            const Sample& old=frames[(head+capacity-j)%capacity];
+            if(now-old.time>1.)break;
+            float d=step.inner(old.step);
+            if(d>=0){
+                if(best)break;
+                continue;
+            }
+            float error=step.inner(step)+old.step.inner(old.step)+2*d;
+            if(error<cost){cost=error;best=j;}
+        }
+        bool reliable=best>0 && cost<.35f*step.inner(step);
+        if(!offset){
+            // Require a bracketed minimum, not the oldest available frame.
+            if(!reliable || best+1>=size)return nullptr;
+            offset=best;
+            advance=-2;
+        }else if(fresh){
+            int change=0;
+            int diff=best-offset;
+            int sign=diff>0?1:-1;
+            if(!reliable || !diff)drift=0;
+            else{
+                drift=drift*sign>0?drift+sign:sign;
+                // Demand consistent evidence before changing the cursor.
+                // At most one extra or missing sample per correction.
+                int confirmations=std::abs(diff)>2?2:std::abs(diff)>1?4:8;
+                if(std::abs(drift)>=confirmations){
+                    change=sign;
+                    drift=0;
+                }
+            }
+            offset+=change;
+            advance=1-change;
+        }
+        const auto& match=frames[(head+capacity-offset)%capacity];
+        lag=float(now-match.time);
+        return &match;
+    }
+    void apply(Scratch& s,const Map& m,int count,double now){
+        auto valid=[&](int i){return i>=0 && i<count && s.slot[i]>=0;};
+        V feet[2],knees[2];
+        for(int side=0;side<2;side++){
+            auto index=[side](Pair p){return side?p.right:p.left;};
+            int t=index(m.thigh),k=index(m.knee),f=index(m.foot);
+            if(!valid(t)||!valid(k)||!valid(f)||s.bones[k].parent!=t||s.bones[f].parent!=k){
+                reset();return;
+            }
+            V thigh=s.local[t].q,calf=s.local[k].q;
+            if(!unit(thigh)||!unit(calf)){reset();return;}
+            knees[side]=add(s.local[t].p,turn(thigh,s.local[k].p));
+            feet[side]=add(knees[side],turn(product(thigh,calf),s.local[f].p));
+        }
+        if(s.bones[m.thigh.left].parent!=s.bones[m.thigh.right].parent){reset();return;}
+        V n=sub(s.bones[m.thigh.right].rest.p,s.bones[m.thigh.left].rest.p);
+        float width=std::sqrt(dot(n,n));
+        if(!(width>.04f && width<.6f)){reset();return;}
+        n=mul(n,1/width);
+        Step step{sub(feet[0],reflect(feet[1],n)),sub(knees[0],reflect(knees[1],n))};
+        const Sample* sample=capture(step,now);
+        for(int j=0;j<pairs+branchCount;j++){
+            int i=j<pairs?m.right[j]:m.branch[j-pairs].right;
+            if(!valid(i))continue;
+            frames[head].pose[j]=s.local[i];
+            // Only the reflection source changes. prepare() copies original
+            // right channels from the raw frame to the game's output.
+            if(sample)s.local[i]=sample->pose[j];
+        }
+    }
 };
 // Express the neutral lateral axis in the live chest frame. Cancel the
 // common world/root rotation, without editing the spine or the clavicle.
@@ -264,7 +500,9 @@ inline V channel(const float* frame,uint16_t id,V fallback){
 }
 // Prepare a private input to the game's own FK pass. A missing channel
 // can point at a shared sentinel. Never change that channel in place.
-inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Record* rec,float aim=0,float body=0,int primary=maxBones){
+inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Record* rec,float aim=0,float body=0,int primary=maxBones,
+                   Swing* swing=nullptr,double now=0,bool walking=false,bool reverse=false,bool running=false,
+                   LegPhase* legs=nullptr){
     if(count<2*pairs || count>maxBones)return 1;
     std::memset(s.target,0,sizeof(s.target));
     int source[maxBones]{};
@@ -286,6 +524,12 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
         l.p=channel(src,r.pos,s.bones[i].rest.p);
         l.s=channel(src,r.scale,s.bones[i].rest.s);
 
+    }
+    if(legs){
+        if(walking && !reverse && aim==0 && body==0)
+            legs->apply(s,m,primary<count?primary:count,now);
+        else legs->reset();
+        if(!reverse)swing=nullptr;
     }
     bool needed[maxBones]{};
     for(int i=0;i<count;i++){
@@ -348,6 +592,17 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
     V stride=mixRotation({0,0,0,1},mirrorPlane(n,axis),body);
     V barrel=turn(s.poseQ[m.right[3]],barrelAxis());
     V correction=mixRotation(stride,aimCorrection(n,barrel,1),aim);
+    V original[pairs];
+    for(int j=0;j<pairs;j++)original[j]=s.poseQ[m.right[j]];
+    if(swing && aim==0 && body==0){
+        ArmSample sample{now,{original[1],original[2],original[3]}};
+        swing->update(sub(wristVector(m.right[2]),wristVector(m.right[1])),n,now,walking,sample,reverse,running);
+        // The sample is already chest-relative. Let the parent carry torso motion once.
+        // Change only the temporary reflection source. Keep the current grip.
+        V grip=product(sample.q[2],inv(original[3]));
+        for(int j=1;j<pairs;j++)
+            s.poseQ[m.right[j]]=j<=3?sample.q[j-1]:product(grip,original[j]);
+    }else if(swing)swing->reset();
     s.limited=false;
     if(body>0){
         V arm=reflect(sub(wristVector(m.right[3]),wristVector(m.right[1])),n);
@@ -394,6 +649,7 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
     V left=sub(wristVector(m.left[3]),ls);
     V error=sub(left,turn(correction,reflect(right,n)));
     s.wristError=std::sqrt(dot(error,error))*1000;
+    for(int j=1;j<pairs;j++)s.poseQ[m.right[j]]=original[j];
     mirrorShoulder(s,m,primary<count?primary:count,n);
     // All posed channels now have distinct aligned storage. Preserve other
     // bones bit-for-bit, including the right arm, by using the original data.

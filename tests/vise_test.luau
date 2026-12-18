@@ -1,3 +1,5 @@
+local f4=false
+local f3,hints=false,0
 local tick,online,player,change,fail,step
 local calls,records=0,{}
 local inv=-1073741822
@@ -20,7 +22,7 @@ local crouch=0
 local ambiguous=false
 local vise={
     events={emit=function(name,on)
-        assert(name=="double_trouble:es9" and (type(on)=="boolean" or on=="aim" or on=="walk" or on=="release"))
+        assert(name=="double_trouble:es9" and (type(on)=="boolean" or on=="aim" or on=="run" or on=="runReverse" or on=="reverse" or on=="walk" or on=="release"))
         enabled=on~=false
         mode=on
         if on then
@@ -39,7 +41,13 @@ local vise={
         picture_bind=function(key,path) images[key]=path return true end,
         picture_release=function() return true end,
     },
-    input={pad_is_down=function() return down end},
+    input={just_pressed=function(key)
+        if key=="F4" then local pressed=f4 f4=false return pressed end
+        assert(key=="F3")
+        local pressed=f3
+        f3=false
+        return pressed
+    end,pad_is_down=function() return down end},
     hot={take=function() return nil end, keep=function(fn) hot=fn end},
     on_tick=function(fn) tick=fn end,
     joaat=function(name)
@@ -55,6 +63,11 @@ local vise={
         handle_valid=function(ped) return ped==123 or ped==original or ped==copy or ped==prop end,
         call=function(name,sig,a,b,c,d,e,f,g,flags,blendIn,blendOut)
             calls+=1
+            if name=="VISE::_SHOW_HINT" then
+                assert(buffer.tostring(a)=="Double Trouble\0" and buffer.readu8(b,buffer.len(b)-1)==0)
+                hints+=1
+                return 1
+            end
             if name=="PED::_IS_PED_AIMING" or name=="PLAYER::IS_PLAYER_FREE_AIMING" then return aiming end
             if name=="PLAYER::IS_PLAYER_DEAD" then return dead end
             if name=="ENTITY::IS_ENTITY_DEAD" then return false end
@@ -193,16 +206,27 @@ step=nil
 local function advance(n)
     for _=1,n do tick(.25) end
 end
+local function press()
+    f3=true
+    tick(1/60)
+    assert(not f3)
+end
 api=true
+press()
 advance(44)
 assert(#grants==0)
 ready,api=true,false
+press()
 advance(8)
 assert(#grants==0)
 api=true
-advance(16)
-assert(#grants==1 and grants[1]==0x893068AE)
+advance(160)
+assert(#grants==0 and not unlocks[1])
+press()
+assert(hints>0)
+assert(#grants==2 and grants[1]==0x893068AE)
 owned[grants[1]]=true
+press()
 advance(12)
 assert(#grants==2 and grants[2]==0x62725AA5)
 owned[grants[2]]=true
@@ -217,6 +241,9 @@ assert(#grants==2)
 inv+=1
 owned={}
 advance(160)
+assert(#grants==2)
+press()
+press()
 assert(#grants==4 and grants[3]==0x893068AE and grants[4]==0x62725AA5)
 assert(string.find(table.concat(records),"skipped repeat"))
 assert(hot()["armory_"..tostring(inv).."_long"]=="accepted")
@@ -302,10 +329,25 @@ for _=1,16 do tick(1/60) end
 assert(mode==true and enabled)
 speed=1.2
 tick(1/60)
-assert(mode==true)
+assert(mode=="walk")
 speed=.12
 tick(1/60)
-assert(mode==true)
+assert(mode=="walk")
+f4=true
+tick(1/60)
+assert(mode=="reverse" and #grants==4)
+f4=true
+speed=5.5
+tick(1/60)
+assert(mode=="run")
+for _=1,66 do tick(1/60) end
+assert(string.find(table.concat(records),"lateral mm L/R reverse=false",1,true))
+aiming=true
+tick(1/60)
+assert(mode=="aim")
+aiming=false
+for _=1,18 do tick(1/60) end
+assert(mode=="run")
 speed=0
 tick(1/60)
 assert(mode==true)
@@ -355,6 +397,7 @@ crouch=0
 slotMap={}
 chosen=0
 dead=true
+press()
 advance(60)
 assert(#grants==4)
 dead=false
@@ -362,6 +405,8 @@ owned[grants[1]]=true
 advance(39)
 assert(#grants==4)
 advance(70)
+assert(#grants==4)
+press()
 assert(#grants==5 and grants[5]==0x62725AA5)
 -- Loading another slot invalidates both receipts, even with no dead frame.
 generation+=1
@@ -371,11 +416,14 @@ generation+=1
 advance(39)
 assert(#grants==5)
 advance(95)
+assert(#grants==5 and not unlocks[generation])
+press()
 assert(#grants==7 and grants[6]==0x893068AE and grants[7]==0x62725AA5)
 -- Attached items win over the quantity query after a reload.
 generation+=1
 slotMap={[3]=grants[1],[9]=grants[2]}
 advance(70)
+press()
 assert(#grants==7)
 assert(hot().generation==generation)
 -- A mission-only inventory must not receive the mod's normal story items.
@@ -383,12 +431,18 @@ local normal=inv
 inv=-805306367
 generation+=1
 slotMap={}
+press()
 advance(80)
-assert(#grants==7)
+assert(#grants==7 and not unlocks[generation])
 inv=normal
 reject=true
 advance(140)
-assert(#grants==11 and grants[10]==0x893068AE and grants[11]==0x62725AA5)
+assert(#grants==7)
+press()
+assert(#grants==9 and not unlocks[generation])
+reject=false
+press()
+assert(#grants==10 and grants[9]==0x62725AA5 and grants[10]==0x893068AE)
 assert(unlocks[1]=="DT1:893068AE,62725AA5" and unlocks[generation]==unlocks[1])
 fail=true
 tick(.25)
@@ -397,4 +451,4 @@ local count=calls
 tick(.25)
 assert(count==calls)
 assert(not string.find(table.concat(records),"grip skipped"))
-print("VISE mock OK: ES9 FK events, hand transfers, busy hands, crouch, catalog, GUID, four slot directions, pictures, wheel, carry, respawn, save loads, duplicate prevention and fail-stop")
+print("VISE mock OK: manual F3, ES9 FK events, hand transfers, busy hands, crouch, catalog, GUID, four slot directions, pictures, wheel, carry, respawn, save loads, duplicate prevention and fail-stop")

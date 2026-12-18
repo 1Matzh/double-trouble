@@ -11,7 +11,7 @@ O script **0.6.0-dev** usa o catálogo 0.5.9. O item do mod fica na mão dominan
 
 O teste principal é com a ES9. Já foi possível ver as duas pistolas juntas. O complemento experimental espelha a pose da direita para a esquerda em 19 pares do braço e da mão e até 24 pares auxiliares do ombro e das costas durante o Dual Wield de curtas com a ES9. O script suspende o espelhamento ao detectar a mão ocupada ou a troca de lado. A segunda arma não dispara de forma independente. Há falhas conhecidas de visibilidade, seleção e ícone. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
 
-**Faça backup dos saves antes de instalar.** O VISE registra as duas opções no próximo salvamento da história. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
+**Faça backup dos saves antes de instalar.** A inclusão é manual. Depois de pressionar **F3**, o próximo salvamento da história pode registrar o desbloqueio pelo VISE. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
 
 ## Preparar o ambiente
 
@@ -45,7 +45,7 @@ python tools/build_catalog.py $game
 ./tools/build_icons.ps1 -Game $game
 
 $vr = (Get-ChildItem .dev/vr -Filter vicerpf.exe -Recurse).FullName
-$mods = Join-Path $PWD 'runtime/mods'
+$mods = Join-Path $PWD 'runtime-vodka/mods'
 $src = '.dev/armory-059/double-trouble'
 & $vr mod install $game $src --mods $mods
 & $vr mod loader --mods $mods
@@ -63,11 +63,20 @@ Copy-Item dist/double_trouble_pose.asi (Join-Path $env:VODKA_DIR 'plugins')
 Copy-Item scripts/double_trouble.luau $scripts
 ```
 
-Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime/mods`. Abra o modo história, aguarde o carregamento do inventário e escolha a ES9 em um slot de curtas e Dual Wield no outro. Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
+Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime-vodka/mods`. O Vodka 0.7.7 rejeita caminhos que contenham uma pasta chamada exatamente `runtime`.
+
+1. Abra o jogo pelo botão **Jogar** e carregue o save de teste.
+2. Com o personagem livre e os menus fechados, pressione **F3** uma vez. O pedido inclui curtas e longas sem equipá-las.
+3. Abra o armeiro, escolha a ES9 em um slot de curtas e Dual Wield no outro. Salve no espaço de teste para guardar a alteração.
+
+O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, pressione **F3** novamente. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
+Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
+
+Com a dupla de ES9 sacada, **F4** alterna entre o passo alternado padrão e o ciclo reverso experimental. No modo padrão, a posição dos pés e joelhos determina qual quadro da passada anterior será espelhado. Enquanto falta uma passada compatível, os dois braços usam o mesmo instante. A mira tem controle separado. A comparação vale só para a sessão atual e não altera o save.
 
 ### Iniciar diretamente pelo executável
 
-Se o VISE registrar `missing in catalog_sp` após a atualização, confira `runtime/mods/vicerpf_mods.log`. A data deve corresponder à partida e os redirecionamentos devem abrir sem erro. No PowerShell 7, use `./double-trouble.ps1 jogar` para passar o caminho absoluto do catálogo diretamente ao processo do Vodka. O comando usa os caminhos de jogo, dados e cache e o modelo de console do launcher. Outras preferências exclusivas da interface podem diferir. Evite uma pasta de mods na unidade G: quando o jogo também usar essa letra internamente.
+Se o VISE registrar `missing in catalog_sp` após a atualização, confira `runtime-vodka/mods/vicerpf_mods.log`. A data deve corresponder à partida e os redirecionamentos devem abrir sem erro. No PowerShell 7, use `./double-trouble.ps1 jogar` para passar o caminho absoluto do catálogo diretamente ao processo do Vodka. O comando usa os caminhos de jogo, dados e cache e o modelo de console do launcher. Outras preferências exclusivas da interface podem diferir. Evite uma pasta de mods na unidade G: quando o jogo também usar essa letra internamente.
 
 ## Desativar e reativar
 
