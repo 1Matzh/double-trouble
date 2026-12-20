@@ -3,6 +3,8 @@ local function log(s)
     vise.log("[Double Trouble] " .. s)
 end
 
+local debugView={mirror=true,bones=false,fingers=false,measure=false,capture=0}
+
 -- Registration is independent of ownership.
 local proposals = {
     short = "weaponspec_double_trouble_short_default",
@@ -90,7 +92,7 @@ local function requestArmory(ped,inventory,slots,selected,held)
     local generation,payload,err=vise.gameui.save_get(unlockName)
     if err or type(generation)~="number" or generation~=attempted.generation
         or not vise.native.call("ENTITY::DOES_ENTITY_EXIST","h->b",ped) then
-        return feedback("Aguarde o carregamento e pressione F3 novamente.")
+        return feedback("Aguarde o carregamento e tente pelo menu F3.")
     end
     local reason=validated()
     if reason then
@@ -119,7 +121,7 @@ local function requestArmory(ped,inventory,slots,selected,held)
             end
         end
     end
-    if failed>0 then return feedback("Inclusão incompleta. Tente F3 novamente.") end
+    if failed>0 then return feedback("Inclusão incompleta. Tente pelo menu F3.") end
     if payload==nil then
         local ok,why=vise.gameui.save_set(unlockName,generation,unlockToken)
         if not ok then
@@ -386,7 +388,7 @@ local function updatePairs(s,ped,slots,types,selected)
             end
         else state.guarded=nil end
     end
-    if not family or occupied>0 or slots[1-drawn] then
+    if not family or occupied>0 or slots[1-drawn] or (family=="short" and not debugView.mirror) then
         releaseHand()
         return
     end
@@ -545,6 +547,245 @@ local function observe()
     end
 end
 
+local menu={open=false,row=1}
+local menuRows={
+    {label="Adicionar opções ao armeiro", id="armory"},
+    {label="Espelhamento da ES9", id="mirror"},
+    {label="Mostrar esqueleto", id="bones"},
+    {label="Mostrar dedos", id="fingers"},
+    {label="Medidas dos braços", id="measure"},
+    {label="Registrar 12 segundos no log", id="capture"},
+}
+local menuControls={}
+for _,name in ipairs({
+    "INPUT_FRONTEND_UP","INPUT_FRONTEND_DOWN","INPUT_FRONTEND_ACCEPT","INPUT_FRONTEND_CANCEL",
+    "INPUT_FRONTEND_PAUSE","INPUT_FRONTEND_PAUSE_ALTERNATE","INPUT_PHONE","INPUT_JUMP","INPUT_SPRINT",
+    "INPUT_ATTACK","INPUT_AIM",
+}) do
+    table.insert(menuControls,vise.joaat(name))
+end
+
+local function readMenu()
+    if vise.input.just_pressed("F3") then
+        if menu.open then menu.open=false
+        elseif vise.ui and vise.ui.available() then menu.open=true
+        else feedback("Overlay do VISE indisponível.") end
+        return false
+    end
+    if not menu.open then return false end
+    local function input(key,pad)
+        return vise.input.just_pressed(key)
+            or (vise.input.pad_just_pressed and vise.input.pad_just_pressed(pad))
+    end
+    for _,action in ipairs(menuControls) do
+        vise.native.call("PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,action,true)
+    end
+    if input("ESCAPE","CIRCLE") then menu.open=false
+    elseif input("UP","DPAD_UP") then menu.row=(menu.row-2)%#menuRows+1
+    elseif input("DOWN","DPAD_DOWN") then menu.row=menu.row%#menuRows+1
+    elseif input("ENTER","CROSS") then
+        local id=menuRows[menu.row].id
+        if id=="armory" then menu.open=false return true end
+        if id=="capture" then
+            debugView.capture=12
+            debugView.logIn=0
+            debugView.elbowError,debugView.wristError,debugView.jointSamples=0,0,0
+            menu.open=false
+            log("joint capture started")
+        else
+            debugView[id]=not debugView[id]
+            if id=="fingers" and debugView.fingers then debugView.bones=true end
+            if id=="mirror" and not debugView.mirror and attempted.hand and attempted.hand.family=="short" then
+                releaseHand()
+            end
+            log("debug "..id.."="..tostring(debugView[id]))
+        end
+    end
+    return false
+end
+
+local gray,blue,orange={.75,.82,.88,1},{.30,.78,1,1},{1,.64,.31,1}
+local boneNames,boneIds,links={},{},{}
+local function boneId(name)
+    if not boneIds[name] then
+        local hash=vise.joaat(name)
+        boneIds[name]=#boneNames+1
+        table.insert(boneNames,if hash>=2147483648 then hash-4294967296 else hash)
+    end
+    return boneIds[name]
+end
+local function chain(color,isFinger,names)
+    for i=2,#names do
+        table.insert(links,{boneId(names[i-1]),boneId(names[i]),color,isFinger})
+    end
+end
+chain(gray,false,{"skel_root","skel_pelvis"})
+chain(gray,false,{"skel_root","skel_spine_root","skel_spine0","skel_spine1","skel_spine2","skel_spine3","skel_spine4",
+    "skel_spine5","skel_spine6","skel_neck0","skel_neck1","skel_neck2","skel_head"})
+for _,side in ipairs({"l","r"}) do
+    local prefix="skel_"..side.."_"
+    local color=if side=="l" then orange else blue
+    chain(color,false,{"skel_spine6",prefix.."clavicle",prefix.."upperarm",prefix.."forearm",prefix.."hand"})
+    chain(color,false,{"skel_pelvis",prefix.."thigh",prefix.."calf",prefix.."foot",prefix.."toe0"})
+end
+local mainBoneCount=#boneNames
+for _,side in ipairs({"l","r"}) do
+    local prefix="skel_"..side.."_"
+    local color=if side=="l" then orange else blue
+    for i=0,4 do
+        chain(color,true,{prefix.."hand",prefix.."finger"..i.."0",prefix.."finger"..i.."1",prefix.."finger"..i.."2"})
+    end
+end
+
+local joints={points={},segments={},indices={},nextSample=0,refresh=0,elapsed=0}
+local sx,sy=buffer.create(8),buffer.create(8)
+local function measure(points,side,from,to)
+    local prefix="skel_"..side.."_"
+    local a,b=points[boneIds[prefix..from]],points[boneIds[prefix..to]]
+    if not a or not b then return nil end
+    return 100*math.sqrt(distanceSquared(a[1],a[2],a[3],b[1],b[2],b[3]))
+end
+local function reflectionErrors(ped,points)
+    local function modelPoint(name)
+        local p=points[boneIds[name]]
+        if not p then return nil end
+        return vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",ped,p[1],p[2],p[3])
+    end
+    local ax,ay,az=modelPoint("skel_r_clavicle")
+    local bx,by,bz=modelPoint("skel_l_clavicle")
+    if not ax or not bx then return nil,nil end
+    -- Measure both arm vectors from their own clavicle in entity space.
+    local function errorFrom(part)
+        local rx,ry,rz=modelPoint("skel_r_"..part)
+        local lx,ly,lz=modelPoint("skel_l_"..part)
+        if not rx or not lx then return nil end
+        local err=100*math.sqrt(distanceSquared(ax-rx,ry-ay,rz-az,lx-bx,ly-by,lz-bz))
+        return err,100*ly,100*ry
+    end
+    local elbow=errorFrom("forearm")
+    local wrist,leftY,rightY=errorFrom("hand")
+    return elbow,wrist,leftY,rightY
+end
+local function readJoints(dt)
+    local capturing=debugView.capture>0
+    if not (debugView.bones or debugView.measure or capturing) then return end
+    debugView.capture=math.max(0,debugView.capture-dt)
+    joints.nextSample-=dt
+    joints.elapsed+=dt
+    if joints.nextSample>0 then return end
+    local elapsed=joints.elapsed
+    joints.elapsed=0
+    joints.nextSample=.034
+    local ped=vise.native.call("PLAYER::PLAYER_PED_ID","->h")
+    if not exists(ped) then
+        joints.points,joints.segments={},{}
+        if capturing and debugView.capture==0 then log("joint capture complete") end
+        return
+    end
+    local count=if debugView.bones and debugView.fingers then #boneNames else mainBoneCount
+    joints.refresh-=elapsed
+    if ped~=joints.ped or count~=joints.count or joints.refresh<=0 then
+        joints.indices={}
+        for i=1,count do
+            joints.indices[i]=vise.native.call("PED::GET_PED_BONE_INDEX","h,i32->i32",ped,boneNames[i])
+        end
+        joints.ped,joints.count,joints.refresh=ped,count,1
+    end
+    local points={}
+    for i,bone in ipairs(joints.indices) do
+        if bone>=0 then
+            local x,y,z=wrist(ped,bone)
+            if x-x==0 and y-y==0 and z-z==0 then
+                local p={x,y,z}
+                if debugView.bones and vise.native.call("GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD",
+                        "v3,buf,buf->b",x,y,z,sx,sy) then
+                    local u,v=buffer.readf32(sx,0),buffer.readf32(sy,0)
+                    if u>=0 and u<=1 and v>=0 and v<=1 then p[4],p[5]=u,v end
+                end
+                points[i]=p
+            end
+        end
+    end
+    local lengths={
+        measure(points,"r","upperarm","forearm"), measure(points,"l","upperarm","forearm"),
+        measure(points,"r","forearm","hand"), measure(points,"l","forearm","hand"),
+    }
+    joints.points,joints.segments=points,lengths
+    if capturing then
+        local elbow,wrist,leftY,rightY=reflectionErrors(ped,points)
+        if elbow and wrist then
+            debugView.elbowError=math.max(debugView.elbowError,elbow)
+            debugView.wristError=math.max(debugView.wristError,wrist)
+            debugView.jointSamples+=1
+        end
+        debugView.logIn-=elapsed
+        if debugView.logIn<=0 or debugView.capture==0 then
+            debugView.logIn=.25
+            local speed=vise.native.call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)
+            log(string.format("joints mirror=%s linked=%s speed=%.2f upperR=%.1f upperL=%.1f foreR=%.1f foreL=%.1f cm elbowPeakCm=%.2f wristPeakCm=%.2f samples=%d leftYCm=%.2f rightYCm=%.2f plane=body",
+                tostring(debugView.mirror),tostring(attempted.hand~=nil),speed,
+                lengths[1] or -1,lengths[2] or -1,lengths[3] or -1,lengths[4] or -1,
+                debugView.elbowError,debugView.wristError,debugView.jointSamples,leftY or 0,rightY or 0))
+            debugView.elbowError,debugView.wristError,debugView.jointSamples=0,0,0
+        end
+        if debugView.capture==0 then log("joint capture complete") end
+    end
+end
+
+local function drawDebug()
+    local ui=vise.ui
+    local w,h=ui.viewport_size()
+    if w<=0 or h<=0 then return end
+    if debugView.bones then
+        local points=joints.points
+        for _,edge in ipairs(links) do
+            local a,b,c=points[edge[1]],points[edge[2]],edge[3]
+            if a and b and a[4] and b[4] and (not edge[4] or debugView.fingers) then
+                local x1,y1,x2,y2=a[4]*w,a[5]*h,b[4]*w,b[5]*h
+                ui.draw_line(x1,y1,x2,y2,.05,.08,.12,.94,4)
+                ui.draw_line(x1,y1,x2,y2,c[1],c[2],c[3],1,2)
+                ui.draw_rect(x2-2,y2-2,4,4,c[1],c[2],c[3],1,2)
+            end
+        end
+    end
+    if debugView.bones or debugView.measure or debugView.capture>0 then
+        local bottom=h-120
+        ui.draw_rect(24,bottom,306,96,.05,.08,.12,.91,8)
+        ui.draw_text(38,bottom+10,"Direita",blue[1],blue[2],blue[3],1)
+        ui.draw_text(132,bottom+10,"Esquerda",orange[1],orange[2],orange[3],1)
+        if debugView.measure then
+            local l=joints.segments
+            local function cm(n) return if n then string.format("%.1f",n) else "—" end
+            ui.draw_text(38,bottom+34,"Braço      "..cm(l[1]).."  /  "..cm(l[2]).." cm",.9,.94,.99,1)
+            ui.draw_text(38,bottom+53,"Antebraço  "..cm(l[3]).."  /  "..cm(l[4]).." cm",.9,.94,.99,1)
+        end
+        if debugView.capture>0 then
+            ui.draw_text(38,bottom+73,string.format("Gravando o log  %.0f s",debugView.capture),.95,.83,.56,1)
+        end
+    end
+    if not menu.open then return end
+    local x,y=math.max(24,w*.045),math.max(38,h*.14)
+    local width=math.min(444,w-x-24)
+    local rowHeight=36
+    local height=105+rowHeight*#menuRows
+    ui.draw_rect(x,y,width,height,.045,.065,.095,.97,10)
+    ui.draw_rect(x,y,4,height,.30,.78,1,1,2)
+    ui.draw_text(x+20,y+15,"DOUBLE TROUBLE",.93,.97,1,1)
+    ui.draw_text(x+20,y+38,"Armeiro e diagnóstico",.69,.76,.84,1)
+    for i,row in ipairs(menuRows) do
+        local py=y+61+(i-1)*rowHeight
+        if i==menu.row then ui.draw_rect(x+12,py,width-24,32,.12,.27,.39,1,5) end
+        ui.draw_text(x+23,py+8,row.label,.9,.95,1,1)
+        if type(debugView[row.id])=="boolean" then
+            local on=debugView[row.id]
+            ui.draw_text(x+width-80,py+8,if on then "Ligado" else "Desligado",.52,.83,.99,1)
+        end
+    end
+    ui.draw_text(x+20,y+height-29,"↑ ↓ ou direcional   •   Enter / X   •   Esc / F3",.72,.80,.88,1)
+end
+
+if vise.ui then vise.ui.on_hud(drawDebug) end
+
 local stopped, elapsed = false, 0
 vise.on_tick(function(dt)
     if stopped or not vise.native.available() then return end
@@ -558,7 +799,7 @@ vise.on_tick(function(dt)
         return
     end
     elapsed += if dt > 0 and dt < 1 then dt else 1/60
-    local manual=vise.input.just_pressed("F3")
+    local manual=readMenu()
     if manual or elapsed>=0.25 then
         elapsed=0
         local ok,reason=pcall(sample,manual)
@@ -568,6 +809,12 @@ vise.on_tick(function(dt)
             log("sampling suspended: "..tostring(reason))
             return
         end
+    end
+    local debugOk,debugError=pcall(readJoints,seconds)
+    if not debugOk then
+        debugView.bones,debugView.measure,debugView.capture=false,false,0
+        joints.points,joints.segments={},{}
+        log("joint diagnostics suspended: "..tostring(debugError))
     end
     local hand=attempted.hand
     if not hand then return end
@@ -586,4 +833,4 @@ vise.on_tick(function(dt)
     end
 end)
 vise.on_unload(releaseHand)
-log("0.6.0-dev VISE ES9 current pose mirror | manual armory F3")
+log("0.6.0-dev VISE ES9 current pose mirror | armory and world-space joint capture on F3")

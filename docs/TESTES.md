@@ -341,3 +341,47 @@ A verificação de interação da maçã continua liberando a mão esquerda se o
 Os testes do script verificam um único sinal em todas as ações e a suspensão durante interação, troca de arma e troca de mão. O teste C++ verifica a resposta imediata à alteração do pulso da direita, o retorno exato ao receber novamente a mesma pose e a preservação dos canais da direita byte a byte. O jogo aberto recebeu o script por hot reload. A versão do complemento já carregada aceita o modo booleano, que deixa desativados o seletor de passado e a correção de mira. O novo build também remove esses caminhos do ponto de entrada nativo.
 
 O teste ao vivo registrou a dupla por mais de 1.600 avaliações nativas espelhadas, com eventos de mira, disparo e recarga e sem erro de avaliação. O log também registrou a liberação do espelhamento ao selecionar a ES9 comum. Os contadores de alternância, repetição e salto da passada ficaram todos em zero. Em algumas amostras, a posição final da mão esquerda passou para o outro lado do centro da personagem. Isso fica registrado como comportamento da pose pura, com confirmação visual pendente.
+
+### Menu F3 e rotações do esqueleto
+
+F3 abre o painel. A opção Adicionar opções ao armeiro pede a inclusão das duas variantes no inventário completo. Use setas e Enter, ou direcional e X no DualSense. F3, Esc ou círculo fecham o painel. Espelhamento da ES9 alterna a variante de curtas entre o espelhamento e a pose normal para comparação. Mostrar esqueleto desenha a direita em azul, a esquerda em laranja e o tronco em cinza. Mostrar dedos acrescenta as articulações das mãos. Medidas dos braços mostra as distâncias entre ombro, cotovelo e pulso de cada lado. Registrar 12 segundos no log fecha o menu e registra as medidas enquanto o jogador se move. Os registros usam o prefixo joints.
+
+Na passagem nativa de pose, o espelhamento agora copia só as rotações do braço, da mão e dos ossos auxiliares espelhados. As posições e escalas vêm dos canais originais do jogo, inclusive nas cadeias do ombro e das costas. O teste C++ usa deslocamentos e escalas diferentes para cada lado e verifica que os canais de posição e escala permanecem iguais byte a byte. Isso elimina os deslocamentos e escalas introduzidos pelo método anterior. O teste visual ainda precisa confirmar a roupa e a influência de camadas posteriores do jogo. Compare caminhar, correr e pular com a opção de espelhamento ativa e desativada, com a câmera na mesma posição.
+
+### Influência da locomoção no braço esquerdo
+
+Na comparação pelo F3, a esquerda ainda fez parte do balanço original ao correr com a dupla, inclusive para a frente e para trás. A roupa também esticou em algumas passadas. A revisão incluiu 55 pares de ossos de deformação além dos 24 que já cobriam ombro e costas. A lista inclui ramos do braço, cotovelo, antebraço, pulso, dedos e peito. Cada par precisa ter pais correspondentes no esqueleto e usa a rotação direita do mesmo instante. O teste local validou os 55 pares em 120 poses simuladas no esqueleto de referência de 596 ossos. Os canais da direita, as posições e as escalas foram preservados byte a byte.
+
+O log `DTskin` registra os pares espelhados, o pico de diferença angular para a pose original da esquerda e quantas rotações conferem logo após a avaliação do esqueleto. Compare a corrida com a mesma roupa e o espelhamento ligado e desligado. A deformação visual ainda precisa ser testada no jogo. O [VISE documenta uma etapa de simulação de tecido](https://github.com/letilav0/VISE/blob/v0.9.0/docs/re-deep/skeleton-pose-1.0.2.1.md#6-cloth-the-symptom-and-the-fix) que lê a animação antes da avaliação do esqueleto, portanto a conferência do log cobre os ossos até essa avaliação.
+
+Na partida com a ES9, os 55 pares adicionais estavam ativos e o `DTskin` registrou zero divergências nas rotações verificadas. O jogador ainda viu o balanço e o esticamento com a mesma roupa. A captura de 12 segundos do F3 passou a registrar também as posições do cotovelo e do pulso que o jogo expõe em coordenadas de mundo. Cada braço é medido a partir do próprio ombro e o eixo entre os ombros define o plano de reflexão. O log `joints` agrega o erro máximo em centímetros e a quantidade de amostras por intervalo.
+
+No trecho a partir de 2,5 m/s, com velocidades próximas de 7 m/s nos dois modos, a diferença máxima com o espelhamento ligado foi 0,06 cm no cotovelo e 0,06 cm no pulso. Com o espelhamento desligado, foi 40,26 cm no cotovelo e 64,48 cm no pulso. A comparação confirma a simetria das articulações medidas durante a corrida. A deformação da malha e a simulação da roupa ainda precisam de observação própria.
+
+### Salto em movimento e ossos de deformação
+
+O jogador reproduziu o movimento extra com a pele do braço exposta. A sonda temporária `DTjump` resolveu os 225 pares laterais do esqueleto humano de referência. Ela comparou as posições no plano dos ombros e mediu oito segmentos auxiliares em relação aos respectivos pais. Foram registradas 33 amostras em dois saltos, incluindo a preparação e a aterrissagem. Com a dupla ativa, a diferença máxima foi 0,04 cm no cotovelo principal e 0,05 cm no pulso.
+
+O segmento da clavícula auxiliar até a frente do deltoide (`BM_L_DeltoidFront`) chegou a 14,35 cm na esquerda e 4,11 cm na direita no mesmo instante. Os ossos pais estavam a 0,02 cm da posição espelhada. A diferença vetorial do segmento chegou a 11,01 cm. O redondo maior (`MH_L_Teres`) chegou a 8,31 cm e o auxiliar superior do cotovelo (`MH_L_ElbowUpper`) a 7,10 cm, também com os respectivos pais espelhados. A mudança de comprimento indica diferença de deslocamento ou escala nos ramos de deformação, que conservam esses canais da animação original. A sonda não lê os canais locais separadamente.
+
+Na mesma captura, a diferença no segmento do trapézio (`BM_L_Trap`) chegou a 3,82 cm e na lateral da coluna (`BM_L_Spine4`) a 2,09 cm. Esses ramos ficam fora da cadeia que liga a clavícula auxiliar ao deltoide. Os maiores desvios do quadril e das pernas refletem a postura assimétrica do salto e são medidos no plano dos ombros.
+
+### Posição e escala dos ossos auxiliares
+
+Os 79 pares auxiliares já usados pelo espelhamento passam a transferir rotação, deslocamento e escala do mesmo quadro. O deslocamento parte da pose de repouso da direita, é refletido pelo referencial dos ossos pais e somado à posição de repouso da esquerda. A escala usa o fator animado da direita nos eixos de repouso da esquerda. Como o esqueleto armazena três canais de escala, a transformação usa a componente diagonal nesses eixos. As posições e escalas dos ossos principais conservam os canais originais, e o complemento só substitui canais na esquerda.
+
+O teste simulado usa animações diferentes para cada lado, escalas de repouso diferentes e uma troca de eixos entre os ossos. Um ensaio adicional aplicou posições e escalas animadas nos 79 pares em 120 poses do esqueleto de referência de 596 ossos. O log `DTskin` agora registra quantos pares receberam posição e escala e se os valores conferem na saída da avaliação do esqueleto. A comparação dos comprimentos dos auxiliares durante o próximo salto em jogo está pendente.
+
+### Movimento residual visto após o espelhamento dos auxiliares
+
+O jogador relatou que a deformação visual parou de aparecer. O `DTskin` registrou os 79 pares com posição e escala e zero divergências nos três tipos de canal à saída da avaliação do esqueleto. Uma sonda temporária comparou o pulso esquerdo com a reflexão do direito no plano entre os ombros, usando coordenadas da personagem para medir a diferença frente–trás.
+
+No primeiro salto registrado, o erro do pulso em relação ao plano dos ombros chegou a 0,03 cm, enquanto a diferença frente–trás dos pulsos chegou a 18,19 cm no referencial da personagem. Em um trecho de caminhada, com o peito girado cerca de 59 graus em relação ao corpo, o pulso direito estava 27,02 cm atrás e o esquerdo 12,21 cm à frente. A posição esquerda coincidiu com a reflexão pelo peito dentro de 0,01 cm.
+
+Depois de recarregar o save, o jogador reproduziu a animação de esconder a ES9 perto da loja. Em 20 amostras consecutivas com a dupla ativa, o pulso direito percorreu 5,00 cm no eixo frente–trás do corpo, e o esquerdo percorreu 17,28 cm. O erro do pulso esquerdo em relação à reflexão no plano dos ombros ficou dentro de 0,03 cm. O movimento extra acompanhou a rotação do peito durante o trecho. A saída da avaliação do esqueleto continuou com os 79 pares auxiliares ativos e zero divergências de rotação, posição ou escala.
+
+### Espelhamento no eixo do corpo
+
+A reflexão atual usa o eixo lateral do corpo, expresso no referencial do peito por meio da cadeia até a raiz. A clavícula esquerda conserva o ponto de ligação com o tronco e sua rotação inicia a cadeia espelhada. O cálculo usa a mesma pose da direita em todos os movimentos. As rotações, posições e escalas da direita e do tronco compartilhado vêm da animação original.
+
+O ensaio local variou a rotação da raiz e do peito e conferiu ombro, cotovelo e pulso a partir da clavícula de cada lado. Em 120 poses do esqueleto de referência de 596 ossos, o erro máximo em relação ao plano do corpo ficou em 0,007 mm. Os 79 pares auxiliares continuaram a receber posição e escala. A captura do F3 passou a medir as diferenças dos braços desde as clavículas no eixo do corpo e a registrar a posição frente–trás dos pulsos. A verificação visual do pulo andando e da animação de esconder a ES9 ficou para a próxima partida.

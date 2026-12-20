@@ -11,7 +11,7 @@ O script **0.6.0-dev** usa o catálogo 0.5.9. O item do mod fica na mão dominan
 
 O teste principal é com a ES9. Já foi possível ver as duas pistolas juntas. O complemento experimental espelha a pose da direita para a esquerda em 19 pares do braço e da mão e até 24 pares auxiliares do ombro e das costas durante o Dual Wield de curtas com a ES9. O script suspende o espelhamento ao detectar a mão ocupada ou a troca de lado. A segunda arma não dispara de forma independente. Há falhas conhecidas de visibilidade, seleção e ícone. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
 
-**Faça backup dos saves antes de instalar.** A inclusão é manual. Depois de pressionar **F3**, o próximo salvamento da história pode registrar o desbloqueio pelo VISE. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
+**Faça backup dos saves antes de instalar.** A inclusão é manual. Depois de escolher **Adicionar opções ao armeiro** no menu **F3**, o próximo salvamento da história pode registrar o desbloqueio pelo VISE. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
 
 ## Preparar o ambiente
 
@@ -66,13 +66,13 @@ Copy-Item scripts/double_trouble.luau $scripts
 Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime-vodka/mods`. O Vodka 0.7.7 rejeita caminhos que contenham uma pasta chamada exatamente `runtime`.
 
 1. Abra o jogo pelo botão **Jogar** e carregue o save de teste.
-2. Com o personagem livre e os menus fechados, pressione **F3** uma vez. O pedido inclui curtas e longas sem equipá-las.
+2. Com o personagem livre e os menus fechados, abra **F3** e escolha **Adicionar opções ao armeiro**. Use as setas e Enter, ou o direcional e X no DualSense. O pedido inclui curtas e longas sem equipá-las.
 3. Abra o armeiro, escolha a ES9 em um slot de curtas e Dual Wield no outro. Salve no espaço de teste para guardar a alteração.
 
-O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, pressione **F3** novamente. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
+O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, use novamente a opção de inclusão do menu **F3**. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
 Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
 
-A dupla de ES9 espelha a pose que o jogo acabou de avaliar na direita. A mesma operação é usada em repouso, movimento, mira, disparo e recarga. O complemento C++ lê o quadro corrente e aplica a simetria aos ossos da esquerda. Consulte os [testes do espelhamento da pose atual](docs/TESTES.md#espelhamento-da-pose-atual).
+A dupla de ES9 espelha a pose que o jogo acabou de avaliar na direita. A mesma operação é usada em repouso, movimento, mira, disparo e recarga. O complemento C++ usa o eixo lateral do corpo para espelhar a cadeia esquerda a partir da clavícula. Os ossos auxiliares também recebem deslocamentos e fatores de escala relativos à pose de repouso. Use o menu **F3** para comparar com o espelhamento desligado, exibir o esqueleto e os dedos, medir os braços em centímetros ou gravar 12 segundos de diagnóstico. Consulte os [testes do espelhamento e do menu](docs/TESTES.md#menu-f3-e-rotações-do-esqueleto).
 
 ### Iniciar diretamente pelo executável
 

@@ -25,6 +25,11 @@ std::atomic<unsigned> branchMask{},ribMask{};
 std::atomic<float> branchPeak[3]{},ribPeak[3]{},sidePeak[3]{};
 std::atomic<ULONGLONG> deadline{};
 std::atomic<unsigned> helpers{},unpaired{};
+std::atomic<unsigned> bodyAxisFallback{};
+std::atomic<float> maxBodyAngle{};
+std::atomic<unsigned> skinPaired{},skinMirrored{},fkSamples{},fkMismatch{};
+std::atomic<unsigned> positionsMirrored{},scalesMirrored{},fkPositionMismatch{},fkScaleMismatch{};
+std::atomic<float> skinPeak{},positionPeakMm{},scalePeak{};
 std::atomic<float> maxWristError{},maxShoulderError{};
 std::atomic<unsigned> seen{},applied{},failure{},boneCount{},posedCount{};
 vise::NativeHandle lastPed{};
@@ -82,6 +87,14 @@ void findShoulder(vise::NativeHandle ped,Map& out){
         out.rib[j]=indexOf(ped,ribs[j]);
         out.anchor[j]=indexOf(ped,anchors[j]);
     }
+    for(int j=0;j<deformationCount;j++){
+        char name[64];
+        std::snprintf(name,sizeof name,deformation[j],'r');
+        const int right=indexOf(ped,name);
+        std::snprintf(name,sizeof name,deformation[j],'l');
+        out.skin[j]={right,indexOf(ped,name)};
+    }
+    out.sternum=indexOf(ped,"mh_sternum");
 }
 // Direct reads are limited to the skeleton supplied by the matched 1.0.2.1
 // pose pass. Do not walk a cached pointer to a skeleton from another tick.
@@ -118,11 +131,38 @@ int gather(void* state,const float* frame,const Record* records){
     boneCount=total;
     posedCount=posed;
     // Use the game's input for this FK pass as the only right-arm source.
-    return prepare(work,mapping,int(total),frame,records,0,0,int(primary));
+    return mirrorCurrentPose(work,mapping,int(total),frame,records,int(primary));
 }
 int checkedGather(void* s,const float* f,const Record* r){
     __try {return gather(s,f,r);}
     __except(EXCEPTION_EXECUTE_HANDLER){return 17;}
+}
+void checkEvaluatedPose(void* state,unsigned count){
+    __try {
+        const auto data=read<const uint8_t*>(state,0);
+        if(!data)return;
+        unsigned checked=0,different=0,positionDifferent=0,scaleDifferent=0;
+        for(unsigned i=0;i<count;i++){
+            if(!work.target[i])continue;
+            const auto actual=read<Tr>(data,size_t(work.slot[i])*sizeof(Tr));
+            const auto& expected=work.local[i];
+            const float agreement=std::fabs(dot(actual.q,expected.q)+actual.q.w*expected.q.w);
+            if(!(std::fabs(agreement-1)<0.00001f))++different;
+            if(work.geometry[i]&mirrorPosition){
+                const V diff=sub(actual.p,expected.p);
+                if(!(dot(diff,diff)<1e-10f))++positionDifferent;
+            }
+            if(work.geometry[i]&mirrorScale){
+                const V diff=sub(actual.s,expected.s);
+                if(!(dot(diff,diff)<1e-10f))++scaleDifferent;
+            }
+            ++checked;
+        }
+        fkSamples+=checked;
+        fkMismatch+=different;
+        fkPositionMismatch+=positionDifferent;
+        fkScaleMismatch+=scaleDifferent;
+    }__except(EXCEPTION_EXECUTE_HANDLER){}
 }
 void pose(void* state,const float* frame,const Record* records){
     item_probe::capture(state,frame,records);
@@ -134,8 +174,18 @@ void pose(void* state,const float* frame,const Record* records){
     int result=state==target.load()?checkedGather(state,frame,records):18;
     if(result==0){
         original(state,reinterpret_cast<const float*>(work.frame),work.records);
+        checkEvaluatedPose(state,boneCount.load());
         helpers=work.helpers;
         unpaired=work.unpaired;
+        if(!work.bodyAxisResolved)++bodyAxisFallback;
+        if(work.bodyAngle>maxBodyAngle.load())maxBodyAngle=work.bodyAngle;
+        skinPaired=work.skinPaired;
+        skinMirrored=work.skinMirrored;
+        positionsMirrored=work.positionsMirrored;
+        scalesMirrored=work.scalesMirrored;
+        if(work.skinDegrees>skinPeak.load())skinPeak=work.skinDegrees;
+        if(work.positionChangeMm>positionPeakMm.load())positionPeakMm=work.positionChangeMm;
+        if(work.scaleChange>scalePeak.load())scalePeak=work.scaleChange;
         if(work.wristError>maxWristError.load())maxWristError=work.wristError;
         if(work.shoulderError>maxShoulderError.load())maxShoulderError=work.shoulderError;
         branchMask=work.branchMask;
@@ -205,15 +255,21 @@ void VISE_CALL tick(void*,double dt){
     }
     if(!enabled && seen==lastSeen && !failure)return;
     char line[320];
-    std::snprintf(line,sizeof line,"[DTpose] passes=%u mirrored=%u bones=%u posed=%u lastError=%u helpers=%u unpaired=%u maxArmMm=%.2f maxShoulderMm=%.2f",
+    std::snprintf(line,sizeof line,"[DTpose] passes=%u mirrored=%u bones=%u posed=%u lastError=%u helpers=%u unpaired=%u maxArmMm=%.2f maxShoulderMm=%.2f bodyPlaneDeg=%.2f bodyAxisFallback=%u",
         seen.load(),applied.load(),boneCount.load(),posedCount.load(),failure.load(),
-        helpers.load(),unpaired.load(),double(maxWristError.exchange(0)),double(maxShoulderError.exchange(0)));
+        helpers.load(),unpaired.load(),double(maxWristError.exchange(0)),double(maxShoulderError.exchange(0)),
+        double(maxBodyAngle.exchange(0)),bodyAxisFallback.load());
     host.log(VISE_LOG_INFO,line);
     if(seen!=lastSeen){
         std::snprintf(line,sizeof line,"[DTshoulder] mask=%04X clavicleDeg=%.2f scapulaDeg=%.2f skelScapulaDeg=%.2f ribs=%X upperMidLowDeg=%.2f/%.2f/%.2f deltoidSideLatMm=%.2f/%.2f/%.2f",
             branchMask.load(),branchPeak[0].exchange(0),branchPeak[1].exchange(0),branchPeak[2].exchange(0),
             ribMask.load(),ribPeak[0].exchange(0),ribPeak[1].exchange(0),ribPeak[2].exchange(0),
             sidePeak[0].exchange(0),sidePeak[1].exchange(0),sidePeak[2].exchange(0));
+        host.log(VISE_LOG_INFO,line);
+        std::snprintf(line,sizeof line,"[DTskin] mirrored=%u paired=%u rigPairs=%d peakChangeDeg=%.2f fkSamples=%u fkMismatch=%u positions=%u scales=%u peakPositionMm=%.2f peakScale=%.3f fkPosMismatch=%u fkScaleMismatch=%u",
+            skinMirrored.load(),skinPaired.load(),deformationCount,skinPeak.exchange(0),
+            fkSamples.exchange(0),fkMismatch.exchange(0),positionsMirrored.load(),scalesMirrored.load(),
+            positionPeakMm.exchange(0),scalePeak.exchange(0),fkPositionMismatch.exchange(0),fkScaleMismatch.exchange(0));
         host.log(VISE_LOG_INFO,line);
     }
     lastSeen=seen.load();
@@ -244,7 +300,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
         host.log(VISE_LOG_INFO,"[DTitemCPP] read-only task and FK probe active");
     else
         host.log(VISE_LOG_WARN,"[DTitemCPP] probe unavailable for this task layout");
-    host.log(VISE_LOG_INFO,"[DTpose] FK ready, waiting for ES9");
+    host.log(VISE_LOG_INFO,"[DTpose] FK body-axis mirror and auxiliary transforms ready, waiting for ES9");
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*){

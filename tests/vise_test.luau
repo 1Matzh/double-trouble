@@ -1,4 +1,7 @@
 local f3,hints=false,0
+local keyPressed,drawHud=nil,nil
+local menuLabels={}
+local drawnLines=0
 local tick,online,player,change,fail,step
 local calls,records=0,{}
 local inv=-1073741822
@@ -21,8 +24,28 @@ local speed=0
 local itemInteraction=false
 local crouch=0
 local ambiguous=false
+local jointTags={
+    skel_r_upperarm=101,skel_l_upperarm=102,
+    skel_r_forearm=103,skel_l_forearm=104,
+    skel_r_hand=105,skel_l_hand=106,
+    skel_r_clavicle=107,skel_l_clavicle=108,
+}
+local sampledJoints={
+    [101]={9.50,20.25,3.5},[102]={9.50,19.75,3.5},
+    [103]={9.62,20.25,3.3},[104]={9.65,19.75,3.3},
+    [105]={9.74,20.25,3.1},[106]={9.69,19.75,3.1},
+    [107]={9.50,20.20,3.5},[108]={9.50,19.80,3.5},
+}
 local vise={
     on_unload=function(fn) assert(type(fn)=="function") end,
+    ui={
+        available=function() return true end,
+        on_hud=function(fn) drawHud=fn end,
+        viewport_size=function() return 1920,1080 end,
+        draw_rect=function() end,
+        draw_text=function(_,_,label) menuLabels[label]=true end,
+        draw_line=function() drawnLines+=1 end,
+    },
     events={emit=function(topic,on)
         assert(topic=="double_trouble:es9" and type(on)=="boolean")
         mode=on
@@ -43,16 +66,16 @@ local vise={
         picture_release=function() return true end,
     },
     input={just_pressed=function(key)
-        assert(key=="F3")
-        local pressed=f3
-        f3=false
-        return pressed
+        if key=="F3" then local pressed=f3 f3=false return pressed end
+        if keyPressed==key then keyPressed=nil return true end
+        return false
     end,pad_is_down=function() return down end},
     hot={take=function() return nil end, keep=function(fn) hot=fn end},
     on_tick=function(fn) tick=fn end,
     joaat=function(name)
         if name=="weaponspec_double_trouble_short_default" then return 0x893068AE end
         if name=="weaponspec_double_trouble_long_default" then return 0x62725AA5 end
+        if jointTags[name] then return jointTags[name] end
         return if string.find(name,"NEXT") then 1 else 2
     end,
     log=function(s) table.insert(records,s) end,
@@ -80,6 +103,13 @@ local vise={
             if name=="PLAYER::IS_PLAYER_DEAD" then return dead end
             if name=="ENTITY::IS_ENTITY_DEAD" then return false end
             if name=="PAD::IS_CONTROL_PRESSED" then return false end
+            if name=="PAD::DISABLE_CONTROL_ACTION" then return end
+            if name=="GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD" then
+                assert(sig=="v3,buf,buf->b")
+                buffer.writef32(d,0,.3)
+                buffer.writef32(e,0,.5)
+                return true
+            end
             if name=="ENTITY::GET_ENTITY_SPEED" then return speed end
             if name=="PLAYER::IS_PLAYER_CONTROL_ON" then return true end
             if name=="ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS" then return carry end
@@ -112,6 +142,8 @@ local vise={
             if name=="ENTITY::SET_ENTITY_VISIBLE" then assert(a==original and type(b)=="boolean") return end
             if name=="ENTITY::GET_ENTITY_MODEL" then return "matching" end
             if name=="PED::GET_PED_BONE_INDEX" then
+                if sampledJoints[b] then return b end
+                if b==2 then return 30 end -- diagnostic joints use the mocked skeleton
                 if b==0x052EA8FA or b==0xB409B89D-4294967296 then return -1 end
                 if b==0xA49BBD43-4294967296 then return 30 end
                 assert(b==0xB35ABA83-4294967296)
@@ -121,6 +153,7 @@ local vise={
             if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return rh end
             -- Ped at (10,20,2), local right along world +Y and forward along -X.
             if name=="ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE" then
+                if sampledJoints[b] then return table.unpack(sampledJoints[b]) end
                 assert(a==player and (b==30 or b==51))
                 return 9.5,if b==30 then 19.75 else 20.25,3.5-crouch
             end
@@ -215,9 +248,15 @@ local function advance(n)
     for _=1,n do tick(.25) end
 end
 local function press()
+    local before=#grants
     f3=true
     tick(1/60)
     assert(not f3)
+    assert(#grants==before)
+    drawHud()
+    assert(menuLabels["Adicionar opções ao armeiro"])
+    keyPressed="ENTER"
+    tick(1/60)
 end
 api=true
 press()
@@ -340,6 +379,43 @@ assert(not hot().hand and mode==false)
 lh=nil
 advance(1)
 assert(hot().hand.source=="right" and mode==true)
+-- Compare the same character with the mirror off and back on, and draw joints.
+local function menuKey(key)
+    keyPressed=key
+    tick(.05)
+end
+f3=true
+tick(.05)
+menuKey("DOWN")
+menuKey("ENTER")
+assert(not hot().hand and mode==false)
+menuKey("ENTER")
+menuKey("DOWN")
+menuKey("ENTER")
+local previousLines=drawnLines
+drawHud()
+assert(drawnLines>previousLines)
+menuKey("ENTER") -- turn the overlay off
+menuKey("UP")
+menuKey("UP") -- return to the grant row
+menuKey("ESCAPE")
+advance(1)
+assert(hot().hand.source=="right" and mode==true)
+f3=true
+tick(.05)
+menuKey("UP") -- wrap from the first row to the log capture
+menuKey("ENTER")
+advance(49)
+local logged=table.concat(records)
+assert(string.find(logged,"joint capture started",1,true))
+assert(string.find(logged,"joints mirror=true linked=true",1,true))
+assert(string.find(logged,"elbowPeakCm=3.00 wristPeakCm=5.00",1,true))
+assert(string.find(logged,"leftYCm=31.00 rightYCm=26.00 plane=body",1,true))
+assert(string.find(logged,"joint capture complete",1,true))
+f3=true
+tick(.05)
+menuKey("DOWN") -- return to the armory action for later tests
+menuKey("ESCAPE")
 -- An item task gets the left arm before the object is attached.
 itemInteraction=true
 tick(1/60)
