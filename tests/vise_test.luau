@@ -1,4 +1,3 @@
-local f4=false
 local f3,hints=false,0
 local tick,online,player,change,fail,step
 local calls,records=0,{}
@@ -15,18 +14,20 @@ local prop=string.rep("c",16)
 local lh,rh=nil,copy
 local grips={}
 local fixed=0
-local enabled,pulses=false,0
+local pulses=0
 local aiming,mode=false,nil
-local trigger,speed=false,0
+local reloading,firing=false,false
+local speed=0
+local itemInteraction=false
 local crouch=0
 local ambiguous=false
 local vise={
-    events={emit=function(name,on)
-        assert(name=="double_trouble:es9" and (type(on)=="boolean" or on=="aim" or on=="run" or on=="runReverse" or on=="reverse" or on=="walk" or on=="release"))
-        enabled=on~=false
+    on_unload=function(fn) assert(type(fn)=="function") end,
+    events={emit=function(topic,on)
+        assert(topic=="double_trouble:es9" and type(on)=="boolean")
         mode=on
         if on then
-            assert(chosen==0x893068AE and carry==0 and lh~=prop and rh~=prop)
+            assert(chosen==0x893068AE and carry==0 and not itemInteraction)
             pulses+=1
         end
     end},
@@ -42,7 +43,6 @@ local vise={
         picture_release=function() return true end,
     },
     input={just_pressed=function(key)
-        if key=="F4" then local pressed=f4 f4=false return pressed end
         assert(key=="F3")
         local pressed=f3
         f3=false
@@ -51,7 +51,6 @@ local vise={
     hot={take=function() return nil end, keep=function(fn) hot=fn end},
     on_tick=function(fn) tick=fn end,
     joaat=function(name)
-        if name=="INPUT_AIM" then return 99 end
         if name=="weaponspec_double_trouble_short_default" then return 0x893068AE end
         if name=="weaponspec_double_trouble_long_default" then return 0x62725AA5 end
         return if string.find(name,"NEXT") then 1 else 2
@@ -63,15 +62,24 @@ local vise={
         handle_valid=function(ped) return ped==123 or ped==original or ped==copy or ped==prop end,
         call=function(name,sig,a,b,c,d,e,f,g,flags,blendIn,blendOut)
             calls+=1
+            if string.find(name,"ANIM_DICT",1,true) or name=="TASK::PLAY_ENTITY_SCRIPTED_ANIM" then
+                error("current-pose path must not stream or play a clip")
+            end
+            if name=="PED::IS_PED_RELOADING" then return reloading end
+            if name=="PED::IS_PED_SHOOTING" then return firing end
             if name=="VISE::_SHOW_HINT" then
                 assert(buffer.tostring(a)=="Double Trouble\0" and buffer.readu8(b,buffer.len(b)-1)==0)
                 hints+=1
                 return 1
             end
             if name=="PED::_IS_PED_AIMING" or name=="PLAYER::IS_PLAYER_FREE_AIMING" then return aiming end
+            if name=="TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION" then
+                assert(sig=="h,b->b" and b==false)
+                return itemInteraction
+            end
             if name=="PLAYER::IS_PLAYER_DEAD" then return dead end
             if name=="ENTITY::IS_ENTITY_DEAD" then return false end
-            if name=="PAD::IS_CONTROL_PRESSED" then return b==99 and trigger end
+            if name=="PAD::IS_CONTROL_PRESSED" then return false end
             if name=="ENTITY::GET_ENTITY_SPEED" then return speed end
             if name=="PLAYER::IS_PLAYER_CONTROL_ON" then return true end
             if name=="ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS" then return carry end
@@ -299,87 +307,70 @@ slotMap={[0]=marker,[2]=es9}
 chosen=marker
 advance(1)
 local prior,attached=fixed,#grips
-assert(enabled)
-local before=pulses
+assert(mode==true)
+local baseline=pulses
 for _=1,70 do tick(1/60) end
-assert(enabled and pulses==before+70 and hot().hand.fixed and fixed==prior)
-
+assert(mode==true and pulses==baseline+70 and hot().hand.fixed and fixed==prior)
 assert(hot().hand.target=="left" and #grips==attached and grips[#grips]==30)
 lh=original
 crouch=0.5
 tick(1/60)
-assert(enabled and pulses==before+71 and mode==true)
+assert(mode==true)
 aiming=true
 tick(1/60)
-assert(mode=="aim")
-trigger=true
-tick(1/60)
-trigger=false
-tick(1/60)
-assert(mode=="aim" and aiming)
-for _=1,20 do tick(1/60) end
 assert(mode==true)
-trigger=true
-tick(1/60)
-assert(mode=="aim")
-trigger,aiming=false,false
-tick(1/60)
-assert(mode=="aim")
-for _=1,16 do tick(1/60) end
-assert(mode==true and enabled)
-speed=1.2
-tick(1/60)
-assert(mode=="walk")
-speed=.12
-tick(1/60)
-assert(mode=="walk")
-f4=true
-tick(1/60)
-assert(mode=="reverse" and #grants==4)
-f4=true
-speed=5.5
-tick(1/60)
-assert(mode=="run")
-for _=1,66 do tick(1/60) end
-assert(string.find(table.concat(records),"lateral mm L/R reverse=false",1,true))
-aiming=true
-tick(1/60)
-assert(mode=="aim")
-aiming=false
-for _=1,18 do tick(1/60) end
-assert(mode=="run")
-speed=0
+firing=true
 tick(1/60)
 assert(mode==true)
+firing,aiming=false,false
+reloading=true
+tick(1/60)
+assert(mode==true)
+reloading=false
+for _,newSpeed in ipairs({0,1.2,5.5,.12,0}) do
+    speed=newSpeed
+    tick(1/60)
+    assert(mode==true)
+end
 lh=prop
 tick(1/60)
-assert(not hot().hand and not enabled)
+assert(not hot().hand and mode==false)
 advance(2)
-assert(not hot().hand and not enabled)
+assert(not hot().hand and mode==false)
 lh=nil
 advance(1)
-assert(hot().hand.source=="right" and enabled)
+assert(hot().hand.source=="right" and mode==true)
+-- An item task gets the left arm before the object is attached.
+itemInteraction=true
+tick(1/60)
+assert(not hot().hand and mode==false and carry==0)
+advance(2)
+assert(not hot().hand and mode==false)
+itemInteraction=false
+advance(1)
+assert(hot().hand.source=="right" and mode==true)
+local beforeSwitch=#grips
 -- Hand switch while the inventory still reports the marker at point 0.
 lh,rh=copy,nil
 tick(1/60)
 assert(not hot().hand)
 advance(1)
-assert(hot().hand.target=="right" and not enabled and grips[#grips]==51)
+assert(not hot().hand and mode==false and #grips==beforeSwitch)
 for _=1,40 do tick(1/60) end
-assert(fixed==prior and not hot().hand.fixed)
+assert(fixed==prior and not hot().hand)
 rh=prop
 advance(2)
 assert(not hot().hand)
 rh=nil
 slotMap={[1]=marker,[3]=es9}
 advance(1)
-assert(hot().hand.drawn==1 and not enabled)
+assert(not hot().hand and mode==false)
 carry=1
 tick(1/60)
 assert(not hot().hand)
 carry=0
 advance(1)
-assert(hot().hand.target=="right")
+assert(not hot().hand)
 lh,rh=nil,nil
 slotMap={[0]=marker,[3]=es9}
 ambiguous=true
@@ -387,7 +378,7 @@ advance(1)
 assert(not hot().hand)
 ambiguous=false
 advance(1)
-assert(hot().hand.source=="left")
+assert(not hot().hand)
 chosen=es9
 tick(1/60)
 assert(not hot().hand)
@@ -451,4 +442,5 @@ local count=calls
 tick(.25)
 assert(count==calls)
 assert(not string.find(table.concat(records),"grip skipped"))
-print("VISE mock OK: manual F3, ES9 FK events, hand transfers, busy hands, crouch, catalog, GUID, four slot directions, pictures, wheel, carry, respawn, save loads, duplicate prevention and fail-stop")
+assert(pulses>0 and mode==false)
+print("VISE mock OK: manual F3, ES9 current-pose mirror across movement, aim, reload and firing, hand transfers, item interactions, crouch, catalog, GUID, four slot directions, pictures, wheel, carry, respawn, save loads, duplicate prevention and fail-stop")

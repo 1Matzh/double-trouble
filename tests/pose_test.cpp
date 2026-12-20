@@ -332,6 +332,23 @@ int main(){
     assert(aimCorrection(n,n,1).w==1.f);
     assert(!prepare(s,m,count,frame,r,0));
     assert(dot(expected,turn(s.poseQ[m.left[3]],leftAxis))<.95f);
+    // An abrupt change on the right must appear on the left in the same
+    // evaluation. Re-evaluating the original input must yield its exact pose.
+    const int rightHand=m.right[3],leftHand=m.left[3];
+    V originalLeft=s.frame[3*leftHand];
+    float nextPose[4*count];
+    std::memcpy(nextPose,frame,sizeof nextPose);
+    const V nextRight{0,-.8f,0,.6f};
+    std::memcpy(nextPose+r[rightHand].rot,&nextRight,sizeof nextRight);
+    assert(!prepare(s,m,count,nextPose,r,0,0,count));
+    assert(angleDegrees(s.frame[3*leftHand],originalLeft)>10.f);
+    for(int j=0;j<pairs;j++){
+        int a=m.right[j];
+        assert(!std::memcmp(&s.frame[3*a],nextPose+r[a].rot,sizeof(V)));
+    }
+    assert(!prepare(s,m,count,frame,r,0,0,count));
+    assert(!std::memcmp(&s.frame[3*leftHand],&originalLeft,sizeof originalLeft));
+    puts("Current pose mirror responds immediately and preserves right-arm channels");
     s.bones[19].rest.q={0,0,.6f,.8f};
     r[38].rot=0;
     assert(!prepare(s,m,count,frame,r));

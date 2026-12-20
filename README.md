@@ -72,7 +72,7 @@ Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime-
 O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, pressione **F3** novamente. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
 Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
 
-Com a dupla de ES9 sacada, **F4** alterna entre o passo alternado padrão e o ciclo reverso experimental. No modo padrão, a posição dos pés e joelhos determina qual quadro da passada anterior será espelhado. Enquanto falta uma passada compatível, os dois braços usam o mesmo instante. A mira tem controle separado. A comparação vale só para a sessão atual e não altera o save.
+A dupla de ES9 espelha a pose que o jogo acabou de avaliar na direita. A mesma operação é usada em repouso, movimento, mira, disparo e recarga. O complemento C++ lê o quadro corrente e aplica a simetria aos ossos da esquerda. Consulte os [testes do espelhamento da pose atual](docs/TESTES.md#espelhamento-da-pose-atual).
 
 ### Iniciar diretamente pelo executável
 

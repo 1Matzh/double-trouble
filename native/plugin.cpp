@@ -2,9 +2,10 @@
 #include <windows.h>
 #include <vise.hpp>
 #include <atomic>
-#include <chrono>
 #include <cstdio>
+#include <iterator>
 #include "pose.hpp"
+#include "item_probe.hpp"
 
 namespace {
 using namespace dt;
@@ -20,17 +21,8 @@ Scratch work;
 Map mapping;
 std::atomic_flag busy=ATOMIC_FLAG_INIT;
 std::atomic<void*> target{};
-std::atomic<Motion> motion{};
-Swing swing; // accessed only while holding busy
-LegPhase legs;
-std::atomic<bool> moving{},running{},reversePlay{},resetSwing{};
-std::atomic<unsigned> alternateFrames{};
-std::atomic<unsigned> cursorLocks{},cursorHolds{},cursorSkips{},cursorNext{};
-std::atomic<float> maxStepMs{};
-std::atomic<float> maxBodyAngle{};
-std::atomic<unsigned> limitedFrames{},branchMask{},ribMask{};
+std::atomic<unsigned> branchMask{},ribMask{};
 std::atomic<float> branchPeak[3]{},ribPeak[3]{},sidePeak[3]{};
-ULONGLONG lastSignal{};
 std::atomic<ULONGLONG> deadline{};
 std::atomic<unsigned> helpers{},unpaired{};
 std::atomic<float> maxWristError{},maxShoulderError{};
@@ -78,9 +70,6 @@ bool findArm(vise::NativeHandle ped,char side,int* out){
     return true;
 }
 void findShoulder(vise::NativeHandle ped,Map& out){
-    out.thigh={indexOf(ped,"skel_r_thigh"),indexOf(ped,"skel_l_thigh")};
-    out.knee={indexOf(ped,"skel_r_calf"),indexOf(ped,"skel_l_calf")};
-    out.foot={indexOf(ped,"skel_r_foot"),indexOf(ped,"skel_l_foot")};
     for(int j=0;j<branchCount;j++){
         char name[64];
         std::snprintf(name,sizeof name,shoulder[j].name,'r');
@@ -128,34 +117,15 @@ int gather(void* state,const float* frame,const Record* records){
     if(used!=posed)return 16;
     boneCount=total;
     posedCount=posed;
-    auto blend=motion.load();
-    bool reverse=reversePlay.load();
-    if(resetSwing.exchange(false)){swing.reset();legs.reset();}
-    if(!reverse)swing.reset();
-    double now=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    int result=prepare(work,mapping,int(total),frame,records,blend.aim,blend.body,int(primary),
-                       &swing,now,moving.load(),reverse,running.load(),&legs);
-    if(result){swing.reset();legs.reset();}
-    if(!reverse){
-        switch(legs.advance){
-        case -2: ++cursorLocks;break;
-        case 0: ++cursorHolds;break;
-        case 1: ++cursorNext;break;
-        case 2: ++cursorSkips;break;
-        }
-    }
-    if(reverse?swing.weight>0:legs.lag>0){
-        ++alternateFrames;
-        float stepMs=(reverse?swing.delay:legs.lag)*1000;
-        if(stepMs>maxStepMs.load())maxStepMs=stepMs;
-    }
-    return result;
+    // Use the game's input for this FK pass as the only right-arm source.
+    return prepare(work,mapping,int(total),frame,records,0,0,int(primary));
 }
 int checkedGather(void* s,const float* f,const Record* r){
     __try {return gather(s,f,r);}
     __except(EXCEPTION_EXECUTE_HANDLER){return 17;}
 }
 void pose(void* state,const float* frame,const Record* records){
+    item_probe::capture(state,frame,records);
     if(state!=target.load() || !state || GetTickCount64()>=deadline.load() || busy.test_and_set()){
         original(state,frame,records);
         return;
@@ -168,8 +138,6 @@ void pose(void* state,const float* frame,const Record* records){
         unpaired=work.unpaired;
         if(work.wristError>maxWristError.load())maxWristError=work.wristError;
         if(work.shoulderError>maxShoulderError.load())maxShoulderError=work.shoulderError;
-        if(work.bodyAngle>maxBodyAngle.load())maxBodyAngle=work.bodyAngle;
-        if(work.limited)++limitedFrames;
         branchMask=work.branchMask;
         ribMask=work.ribMask;
         for(int j=0;j<3;j++){
@@ -193,13 +161,7 @@ void* resolveState(vise::NativeHandle id){
 }
 void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     std::string_view mode(payload.data?payload.data:"",payload.len);
-    bool aiming=mode=="\"aim\"", walking=mode=="\"walk\"", releasing=mode=="\"release\"";
-    bool run=mode=="\"run\"" || mode=="\"runReverse\"";
-    bool reverse=mode=="\"reverse\"" || mode=="\"runReverse\"";
-    walking=walking || reverse || run;
-    if(!aiming && !walking && !releasing && mode!="true"){
-        motion=Motion{};
-        lastSignal=0;
+    if(mode!="true"){
         deadline=0;
         return;
     }
@@ -219,7 +181,6 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         if(!findArm(id,'r',fresh.right) || !findArm(id,'l',fresh.left)){failure=20;return;}
         findShoulder(id,fresh);
         if(busy.test_and_set())return;
-        lastSignal=0;
         mapping=fresh;
         lastState=state;
         lastPed=id;
@@ -228,21 +189,10 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         enabled=true;
         host.log(VISE_LOG_INFO,"[DTpose] ES9 right -> left, mapped 19 pairs");
     }
-    const auto now=GetTickCount64();
-    bool resume=lastSignal && now-lastSignal<200;
-    Motion stateBlend=resume?motion.load():Motion{};
-    // Walking uses the validated chest frame. Keep the old torso
-    // compensation exclusively on the aim path.
-    if(!resume || aiming)resetSwing=true;
-    reversePlay=reverse;
-    running=run;
-    moving=walking;
-    stateBlend.advance(aiming,false,releasing,resume?float(now-lastSignal):200.f);
-    motion=stateBlend;
-    lastSignal=now;
-    deadline=now+200;
+    deadline=GetTickCount64()+200;
 }
 void VISE_CALL tick(void*,double dt){
+    item_probe::tick(host,dt,resolve,skeleton,&indexOf);
     static double elapsed=0;
     static unsigned lastSeen=0;
     elapsed+=dt;
@@ -255,17 +205,11 @@ void VISE_CALL tick(void*,double dt){
     }
     if(!enabled && seen==lastSeen && !failure)return;
     char line[320];
-    auto blend=motion.load();
-    std::snprintf(line,sizeof line,"[DTpose] passes=%u mirrored=%u bones=%u posed=%u lastError=%u aim=%.2f helpers=%u unpaired=%u maxArmMm=%.2f maxShoulderMm=%.2f body=%.2f chestDeg=%.2f limited=%u",
-        seen.load(),applied.load(),boneCount.load(),posedCount.load(),failure.load(),double(blend.aim),
-        helpers.load(),unpaired.load(),double(maxWristError.exchange(0)),double(maxShoulderError.exchange(0)),double(blend.body),
-        double(maxBodyAngle.exchange(0)),limitedFrames.exchange(0));
+    std::snprintf(line,sizeof line,"[DTpose] passes=%u mirrored=%u bones=%u posed=%u lastError=%u helpers=%u unpaired=%u maxArmMm=%.2f maxShoulderMm=%.2f",
+        seen.load(),applied.load(),boneCount.load(),posedCount.load(),failure.load(),
+        helpers.load(),unpaired.load(),double(maxWristError.exchange(0)),double(maxShoulderError.exchange(0)));
     host.log(VISE_LOG_INFO,line);
     if(seen!=lastSeen){
-        std::snprintf(line,sizeof line,"[DTstride] legPhase moving=%u alternating=%u maxStepMs=%.1f reverse=%u run=%u locks=%u next=%u holds=%u skips=%u",
-            unsigned(moving.load()),alternateFrames.exchange(0),double(maxStepMs.exchange(0)),unsigned(reversePlay.load()),unsigned(running.load()),
-            cursorLocks.exchange(0),cursorNext.exchange(0),cursorHolds.exchange(0),cursorSkips.exchange(0));
-        host.log(VISE_LOG_INFO,line);
         std::snprintf(line,sizeof line,"[DTshoulder] mask=%04X clavicleDeg=%.2f scapulaDeg=%.2f skelScapulaDeg=%.2f ribs=%X upperMidLowDeg=%.2f/%.2f/%.2f deltoidSideLatMm=%.2f/%.2f/%.2f",
             branchMask.load(),branchPeak[0].exchange(0),branchPeak[1].exchange(0),branchPeak[2].exchange(0),
             ribMask.load(),ribPeak[0].exchange(0),ribPeak[1].exchange(0),ribPeak[2].exchange(0),
@@ -296,10 +240,15 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(result!=VISE_OK)return result;
     if(auto st=host.subscribe_event("double_trouble:es9",&event,nullptr,&listener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
+    if(item_probe::initialize(img.base_address))
+        host.log(VISE_LOG_INFO,"[DTitemCPP] read-only task and FK probe active");
+    else
+        host.log(VISE_LOG_WARN,"[DTitemCPP] probe unavailable for this task layout");
     host.log(VISE_LOG_INFO,"[DTpose] FK ready, waiting for ES9");
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*){
     deadline=0;
     target=nullptr;
+    item_probe::poseTarget=nullptr;
 }
