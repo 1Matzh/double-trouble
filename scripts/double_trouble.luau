@@ -204,16 +204,20 @@ local function syncAppearance(obj)
         end
     end
     log(string.format("appearance source=%08X copy=%08X mods=%s",a,b,table.concat(keys,",")))
-    if #missing==0 then return end
+    if #missing==0 then return #keys>0 end
     -- VISE 1.0.2.1 ScriptArray of u32, passed by value buffer for this synchronous call.
     local data=buffer.create(40+4*#missing)
     buffer.writeu32(data,8,#missing)
     buffer.writeu32(data,16,4)
     for i,id in ipairs(missing) do buffer.writeu32(data,40+4*(i-1),id) end
     local ok=vise.native.call("WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS","h,buf->b",dst,data)
-    local matched=0
-    for _,id in ipairs(missing) do if has(dst,id) then matched+=1 end end
-    log(string.format("appearance applied=%s confirmed=%d/%d",tostring(ok),matched,#missing))
+    local pending={}
+    for _,id in ipairs(missing) do
+        if not has(dst,id) then table.insert(pending,string.format("%08X",id)) end
+    end
+    log(string.format("appearance applied=%s confirmed=%d/%d pending=%s",tostring(ok),#missing-#pending,#missing,
+        table.concat(pending,",")))
+    return #pending==0
 end
 local function entityAt(ped,point)
     return vise.native.call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",ped,point)
@@ -283,6 +287,9 @@ local function dominantSide(ped,weapon,partner,previous)
     if vise.native.call("TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION","h,b->b",ped,false) then
         return nil,"item interaction"
     end
+    if vise.native.call("TASK::GET_IS_TASK_ACTIVE","h,i32->b",ped,0x00D) then
+        return nil,"native interaction task"
+    end
     local l=vise.native.call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND","h->h",ped)
     local r=vise.native.call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND","h->h",ped)
     -- The mod's own visual can be reported as a carried object on later frames.
@@ -309,19 +316,46 @@ local function pinGrip(h,fit)
     vise.native.call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",
         h.handle,h.ped,h.targetBone,fit[1],fit[2],fit[3],fit[4],fit[5],fit[6],false,false,false,true,2)
     h.fixed=true
-    h.gripVersion=2
     log(string.format("grip fixed %s off=%.4f,%.4f,%.4f angle=%.4f,%.4f,%.4f",h.target,
         fit[1],fit[2],fit[3],fit[4],fit[5],fit[6]))
 end
 
-local function updateMirror(hand,seconds)
+local function logShortVisibility(hand,stage)
+    log(string.format("left ES9 visibility stage=%s point=%d visible=%s scriptVisible=%s drawable=%s alpha=%d",stage,hand.point,
+        tostring(vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",hand.handle)),
+        tostring(vise.native.call("ENTITY::IS_ENTITY_VISIBLE_TO_SCRIPT","h->b",hand.handle)),
+        tostring(vise.native.call("ENTITY::DOES_ENTITY_HAVE_DRAWABLE","h->b",hand.handle)),
+        vise.native.call("ENTITY::GET_ENTITY_ALPHA","h->i32",hand.handle)))
+end
+
+local function readCarry(s,ped)
+    local count=vise.native.call("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS","h->u32",ped)
+    if s.carry~=count then
+        -- A pickup may fill a slot before the hand reports its object. Once the
+        -- attachment settles, the occupied hand decides, regardless of back cargo.
+        s.pickupSamples=if s.carry and count>s.carry then 2 else 0
+        s.carry=count
+        log("carry slots="..count)
+    end
+    return count
+end
+
+local function shortWait(s,reason)
+    if s.shortWait~=reason then
+        s.shortWait=reason
+        if reason then log("left ES9 waiting: "..reason) end
+    end
+end
+
+local function updateMirror(hand,seconds,s)
     local ped=hand.ped
-    if vise.native.call("PLAYER::PLAYER_PED_ID","->h")~=ped or not exists(ped)
+    if not s or vise.native.call("PLAYER::PLAYER_PED_ID","->h")~=ped or not exists(ped)
         or vise.native.call("PLAYER::IS_PLAYER_DEAD","i32->b",0)
         or vise.native.call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped)~=pairsByFamily.short[3]
-        or vise.native.call("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS","h->u32",ped)>0
         or entityAt(ped,hand.drawn)~=hand.weapon or entityAt(ped,hand.point)~=hand.handle
         or exists(entityAt(ped,1-hand.drawn)) then return false end
+    readCarry(s,ped)
+    if s.pickupSamples>0 then return false end
     if not vise.native.call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",hand.handle,ped) then
         log("ES9 hand reservation released: partner detached")
         return false
@@ -331,9 +365,18 @@ local function updateMirror(hand,seconds)
         log("mirror paused "..reason)
         return false
     end
-    if hand.gripVersion~=2 then pinGrip(hand,leftES9) end
     hand.signalled=true
     vise.events.emit("double_trouble:es9",true)
+    hand.displayIn=(hand.displayIn or 0)-seconds
+    hand.displayChecks=hand.displayChecks or 0
+    if hand.displayChecks<3 and hand.displayIn<=0 then
+        hand.displayIn=0.25
+        hand.displayChecks+=1
+        if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",hand.handle) then
+            vise.events.emit("double_trouble:es9:display",hand.point)
+        end
+        if hand.displayChecks==2 then logShortVisibility(hand,"settled") end
+    end
 
     -- Diagnostics only. Every weapon action uses the same mirror signal.
     local aiming=vise.native.call("PED::_IS_PED_AIMING","h->b",ped)
@@ -353,9 +396,10 @@ local function updateMirror(hand,seconds)
 end
 
 local function updatePairs(s,ped,slots,types,selected)
-    local occupied=vise.native.call("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS","h->u32",ped)
+    local occupied=readCarry(s,ped)
+    local pickingUp=s.pickupSamples>0
+    if pickingUp then s.pickupSamples-=1 end
     local family,point,drawn
-    if s.carry~=occupied then s.carry=occupied log("carry slots="..occupied) end
     for key,pair in pairs(pairsByFamily) do
         local state=s[key]
         if not state then state={age=0} s[key]=state end
@@ -392,7 +436,16 @@ local function updatePairs(s,ped,slots,types,selected)
             end
         else state.guarded=nil end
     end
-    if not family or occupied>0 or slots[1-drawn] or (family=="short" and not debugView.mirror) then
+    if family~="short" then
+        shortWait(s,nil)
+        s.shortAppearance=nil
+    end
+    local otherHand=family and (slots[1-drawn] or (family=="short" and exists(entityAt(ped,1-drawn))))
+    if not family or otherHand or (family=="long" and occupied>0)
+        or (family=="short" and (pickingUp or not debugView.mirror)) then
+        if family=="short" then
+            shortWait(s,if pickingUp then "carry pickup" elseif otherHand then "second drawn slot" else nil)
+        end
         releaseHand()
         return
     end
@@ -407,17 +460,34 @@ local function updatePairs(s,ped,slots,types,selected)
     if not exists(weapon) or not exists(partnerEntity) or weapon==partnerEntity or modelOf(partnerEntity)~=modelOf(weapon)
         or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",weapon)~=pair[3]
         or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",partnerEntity)~=pair[4] then
+        if family=="short" then shortWait(s,"weapon objects") end
         releaseHand()
         return
     end
     local source,method="right","long"
     if family=="short" then
         source,method=dominantSide(ped,weapon,partnerEntity,hand and hand.source)
-        if source~="right" then releaseHand() return end
+        if source~="right" then
+            shortWait(s,if source=="left" then "weapon in left hand" else method)
+            releaseHand()
+            return
+        end
+        -- The right-hand object can already accept its parts while the stored ES9's
+        -- drawable is still being streamed. Check both on their own timelines.
+        local appearance=s.shortAppearance
+        if not appearance or appearance.original~=partnerEntity or appearance.handle~=weapon then
+            appearance={original=partnerEntity,handle=weapon,ped=ped,drawn=drawn,retries=6}
+            s.shortAppearance=appearance
+        end
+        if appearance.retries>0 then
+            local ok,matched=pcall(syncAppearance,appearance)
+            appearance.retries=if ok and matched then 0 else appearance.retries-1
+            if not ok then log("appearance unavailable "..tostring(matched)) end
+        end
     end
     if hand and hand.source~=source then releaseHand() hand=nil end
     if hand then
-        if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",partnerEntity) then
+        if family=="long" and not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",partnerEntity) then
             vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",partnerEntity,true)
         end
         return
@@ -427,15 +497,20 @@ local function updatePairs(s,ped,slots,types,selected)
     local sourceBone=if family=="short" then handIndex(ped,source) else nil
     if bone<0 or (sourceBone and (sourceBone<0 or sourceBone==bone)) then return end
     local profile=profiles[pair[4]]
-    local ok,why=pcall(syncAppearance,{original=partnerEntity,handle=weapon,ped=ped,drawn=drawn})
-    if not ok then log("appearance unavailable "..tostring(why)) end
+    if family=="long" then
+        local ok,why=pcall(syncAppearance,{original=partnerEntity,handle=weapon,ped=ped,drawn=drawn})
+        if not ok then log("appearance unavailable "..tostring(why)) end
+    end
     attempted.hand={ped=ped,handle=partnerEntity,weapon=weapon,point=point,family=family,drawn=drawn,
         source=source,target=target,sourceBone=sourceBone,targetBone=bone,
         visible=vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",partnerEntity)}
     visibility(ped,point,true)
     vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",partnerEntity,true)
-    if family=="short" and target=="left" then
+    if family=="short" then
+        shortWait(s,nil)
+        attempted.hand.displayChecks=0
         pinGrip(attempted.hand,leftES9)
+        logShortVisibility(attempted.hand,"draw")
     else
         local flip=target=="left"
         vise.native.call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",
@@ -834,7 +909,7 @@ vise.on_tick(function(dt)
     local hand=attempted.hand
     if not hand then return end
     if hand.family=="short" then
-        local ok,active=pcall(updateMirror,hand,seconds)
+        local ok,active=pcall(updateMirror,hand,seconds,session)
         if not ok or not active then
             pcall(releaseHand)
             if not ok then

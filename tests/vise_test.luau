@@ -22,7 +22,13 @@ local aiming,mode=false,nil
 local reloading,firing=false,false
 local speed=0
 local itemInteraction=false
+local nativeInteraction=false
 local partnerLinked=true
+local partnerVisible,partnerAlpha,partnerDrawable=false,255,true
+local holsterVisible,partnerRendering=false,false
+local appearanceRequests=0
+local stockHidesPartner=false
+local shortComponentAttempts,shortComponents=0,nil
 local crouch=0
 local ambiguous=false
 local jointTags={
@@ -50,10 +56,15 @@ local vise={
         draw_line=function() drawnLines+=1 end,
     },
     events={emit=function(topic,on)
+        if topic=="double_trouble:es9:display" then
+            assert((on==2 or on==3) and chosen==0x893068AE and mode==true and not nativeInteraction and not itemInteraction)
+            appearanceRequests+=1
+            return
+        end
         assert(topic=="double_trouble:es9" and type(on)=="boolean")
         mode=on
         if on then
-            assert(chosen==0x893068AE and carry==0 and not itemInteraction)
+            assert(chosen==0x893068AE and lh~=prop and rh~=prop and not itemInteraction and not nativeInteraction)
             pulses+=1
         end
     end},
@@ -135,14 +146,26 @@ local vise={
             if name=="WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT" then
                 if chosen==0x893068AE then return if a==original then 0x362C337E else chosen end
                 return if a==original then 0xA4C51AAE else 0x62725AA5 end
-            if name=="WEAPON::_IS_WEAPON_MOD_ON_WEAPON_OBJECT" then return b==0x4024A027 and (a==original or applied>0) end
+            if name=="WEAPON::_IS_WEAPON_MOD_ON_WEAPON_OBJECT" then
+                if b==shortComponents then return a==original or shortComponentAttempts>=2 end
+                return b==0x4024A027 and (a==original or applied>0)
+            end
             if name=="WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS" then
-                assert(a==copy and buffer.readu32(b,8)==1 and buffer.readu32(b,16)==4 and buffer.readu32(b,40)==0x4024A027)
-                applied+=1
+                assert(a==copy and buffer.readu32(b,8)==1 and buffer.readu32(b,16)==4)
+                local part=buffer.readu32(b,40)
+                if part==shortComponents then shortComponentAttempts+=1 else assert(part==0x4024A027) applied+=1 end
                 return true
             end
-            if name=="ENTITY::IS_ENTITY_VISIBLE" then assert(a==original) return false end
-            if name=="ENTITY::SET_ENTITY_VISIBLE" then assert(a==original and type(b)=="boolean") return end
+            if name=="ENTITY::IS_ENTITY_VISIBLE" then assert(a==original) return partnerVisible end
+            if name=="ENTITY::IS_ENTITY_VISIBLE_TO_SCRIPT" then assert(a==original) return not stockHidesPartner end
+            if name=="ENTITY::SET_ENTITY_VISIBLE" then
+                assert(a==original and type(b)=="boolean")
+                partnerVisible=b and not stockHidesPartner
+                return
+            end
+            if name=="ENTITY::GET_ENTITY_ALPHA" then assert(a==original) return partnerAlpha end
+            if name=="ENTITY::DOES_ENTITY_HAVE_DRAWABLE" then assert(a==original) return partnerDrawable end
+            if name=="TASK::GET_IS_TASK_ACTIVE" then assert(a==player and b==0x00D) return nativeInteraction end
             if name=="ENTITY::GET_ENTITY_MODEL" then return "matching" end
             if name=="PED::GET_PED_BONE_INDEX" then
                 if sampledJoints[b] then return b end
@@ -175,7 +198,7 @@ local vise={
                 return 9.5-c,y+b,3.4-crouch+d
             end
             if name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then
-                assert(a==original and b==player and carry==0 and (slotMap[0]==chosen or slotMap[1]==chosen))
+                assert(a==original and b==player and lh~=prop and rh~=prop and (slotMap[0]==chosen or slotMap[1]==chosen))
                 table.insert(grips,c)
                 if math.abs(f+0.1)<0.001 then
                     fixed+=1
@@ -184,7 +207,11 @@ local vise={
                 return
             end
             if name=="ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY" then return a==original and partnerLinked end
-            if name=="WEAPON::_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY" then assert(a==player and b~=0) return end
+            if name=="WEAPON::_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY" then
+                assert(a==player and b~=0)
+                if holsterVisible~=c then holsterVisible,partnerRendering=c,c end
+                return
+            end
             if name=="PLAYER::PLAYER_PED_ID" then return player end
             if name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED" then return inv end
             if name=="ITEMDATABASE::_ITEMDATABASE_IS_KEY_VALID" then return (ready or a~=0x893068AE) and a~=999 end
@@ -312,9 +339,11 @@ for _,test in ipairs({{2,3,grants[1],0x362C337E},{3,2,grants[1],0x362C337E},{9,1
     assert(images[string.format("dt_pair_%08X",source)]==string.format("double_trouble_icons/%08X.png",source))
     slotMap[a],slotMap[0],chosen=nil,marker,marker
     carry=1
+    lh=prop
     advance(3)
     assert(not hot().hand)
     carry=0
+    lh=nil
     advance(4)
     assert(left==before+1 and hot().hand.point==b and #requests==0)
     carry=1
@@ -347,7 +376,7 @@ assert(not allowed[chosen] and not hot().hand and #requests==1 and requests[1]==
 local marker,es9=grants[1],0x362C337E
 slotMap={[0]=marker,[2]=es9}
 chosen=marker
-advance(1)
+advance(2)
 local prior,attached=fixed,#grips
 assert(mode==true)
 local baseline=pulses
@@ -382,6 +411,65 @@ assert(not hot().hand and mode==false)
 lh=nil
 advance(1)
 assert(hot().hand.source=="right" and mode==true)
+-- An occupied carry slot does not mean the left hand is occupied. Keep the
+-- pickup task in control even during the interval before its bag is attached.
+carry=1
+tick(1/60)
+assert(not hot().hand and mode==false)
+advance(1)
+assert(not hot().hand and mode==false)
+lh=prop
+advance(3)
+assert(not hot().hand and mode==false)
+carry=2
+advance(3)
+assert(not hot().hand and mode==false)
+carry,lh,nativeInteraction=1,nil,true -- visual exits before the task finishes
+advance(1)
+assert(not hot().hand and mode==false)
+nativeInteraction=false
+advance(1)
+assert(hot().hand and mode==true and partnerRendering and partnerVisible)
+advance(3)
+assert(hot().hand and mode==true and carry==1)
+nativeInteraction=true -- stow starts while the hands and carry count still look unchanged
+tick(1/60)
+assert(not hot().hand and mode==false)
+carry=0
+advance(2)
+assert(not hot().hand and mode==false)
+nativeInteraction=false
+advance(1)
+assert(hot().hand and mode==true)
+nativeInteraction=true -- another action, e.g. closing the trunk with no bags
+tick(1/60)
+assert(not hot().hand and mode==false)
+advance(1)
+assert(not hot().hand and mode==false)
+nativeInteraction=false
+advance(1)
+assert(hot().hand and mode==true)
+-- Prepare the first draw. Right-hand components can be applied before the
+-- inventory partner has a drawable, even when the engine confirms them late.
+slotMap,chosen={[0]=es9,[3]=marker},es9
+advance(1)
+assert(not hot().hand and mode==false)
+shortComponents,partnerDrawable=0x505E4B62,false
+slotMap,chosen={[0]=marker,[2]=es9},marker
+advance(1)
+assert(hot().hand and mode==true and shortComponentAttempts==1)
+partnerDrawable=true
+advance(1)
+assert(shortComponentAttempts==2)
+assert(hot().hand and mode==true and partnerRendering and partnerVisible and partnerAlpha==255)
+assert(chosen==marker and #requests==1)
+-- If the engine keeps the attached weapon hidden, request the holster visibility
+-- change during draw. The retry must be bounded and keep the existing attachment.
+local beforeHidden,binds=appearanceRequests,#grips
+stockHidesPartner,partnerVisible=true,false
+advance(8)
+assert(hot().hand and mode==true and appearanceRequests==beforeHidden+1 and #grips==binds)
+stockHidesPartner=false
 -- Compare the same character with the mirror off and back on, and draw joints.
 local function menuKey(key)
     keyPressed=key

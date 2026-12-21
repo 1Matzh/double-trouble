@@ -492,3 +492,19 @@ A partida registrou a segunda ES9 espelhada com a consulta de encaixe esquerdo v
 O complemento sinaliza a reserva na consulta booleana do encaixe esquerdo enquanto a dupla de ES9 está selecionada e a segunda pistola continua anexada. Uma bolsa ou outro objeto real tem prioridade. A reserva expira quando o sinal cessa e não adiciona objetos ao sistema de carga nem ao save. O `DThand` conta as consultas ao encaixe e quantas receberam a reserva do mod. Falta verificar se as rotinas de mira, recarga e porte de arma usam essa consulta.
 
 Na primeira partida desta versão, o VISE recusou o complemento inteiro com `not_supported`. A assinatura da função que valida o buffer de pose tinha um byte incorreto. A correção foi conferida contra a imagem do jogo e o registro da consulta de mão passou a ser opcional na inicialização. O log também mostrou o caminho do script durante a coleta da bolsa, com liberação da cópia e retorno do encaixe após a contagem de carga voltar a zero. Essa partida não chegou a executar a reserva nativa.
+
+### Retomada da ES9 depois de usar a mão esquerda
+
+Com uma maçã na esquerda, a interação e o retorno da dupla funcionaram no teste em jogo. Com duas bolsas, o log registrou a contagem de carga cair de 2 para 1 quando a bolsa da mão saiu. A dupla só foi retomada ao chegar a 0. Depois de guardar as bolsas, o log mostrou a pistola vinculada à personagem e o espelhamento ativo, mas a ES9 esquerda continuou invisível na tela. O jogador também precisou alternar para a ES9 comum em alguns saques da dupla.
+
+O script usa a ocupação real da mão e a tarefa de interação para liberar e retomar a dupla. Um aumento no contador de carga dá à coleta tempo para anexar o objeto. Uma bolsa que permanece nas costas permite retomar a dupla assim que a mão está livre. O script força a atualização da visibilidade no ponto da ES9 parceira ao encaixar a arma e verifica novamente após a transição do jogo. O log `left ES9 visibility` registra o motivo, o ponto, a visibilidade e a opacidade.
+
+Os testes locais cobrem a maçã, largar a bolsa da mão mantendo a das costas, guardar as duas e recuperar a ES9 invisível no primeiro saque, inclusive quando o jogo oculta a entidade após o encaixe. A confirmação visual da versão corrigida fica para o próximo teste em jogo.
+
+### Interações de carga e visibilidade do coldre
+
+A comparação em jogo confirmou que a bolsa nas costas permite retomar o espelhamento quando a mão fica livre. Ao guardar a bolsa das costas, a tarefa nativa `0x00D` começou 1,47 s antes de a contagem cair para zero e terminou 1,60 s depois. O script agora cede à tarefa até seu término. O jogador confirmou que o braço deixa de espelhar durante as interações com as bolsas e ao abrir o porta-malas sem bolsas, com retorno da dupla quando a animação termina.
+
+No primeiro saque, a verificação do modelo da ES9 armazenada também atrasava a sincronização das peças da direita. O script passou a sincronizar as peças antes dessa verificação, com tentativas limitadas. Na partida, três componentes do conjunto ainda não foram confirmados (`D9E83DC4`, `798CF3EB` e `5987EB56`).
+
+A ES9 esquerda ficou a cerca de 103 mm do pulso, com opacidade 255 e visibilidade de script ativa, enquanto a visibilidade efetiva continuou desativada. Atualizar o encaixe ou o componente de aparência por Luau não recuperou o primeiro saque. Selecionar a ES9 comum e voltar à dupla recuperou a visibilidade. O novo complemento C++ consulta a condição de visibilidade do coldre e libera apenas essa condição quando ela é a única bloqueando a ES9 esquerda. A recuperação no primeiro saque requer confirmação em jogo.

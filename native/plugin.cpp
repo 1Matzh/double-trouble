@@ -16,6 +16,8 @@ using Resolve = void*(vise::NativeHandle*);
 using Skeleton = void*(void*);
 using FrameKey = uint64_t(uint64_t,uint64_t);
 using SocketOccupied = uint8_t(uint32_t,uint32_t);
+using FindEntityExtension = const void*(const void*,uint32_t);
+using SetVisibilityReason = void(void*,int,bool,bool);
 vise::Host host{nullptr};
 enum class Stage { pose, fast, expression, clothBefore, clothAfter, count };
 struct StageStats {
@@ -29,13 +31,16 @@ struct PoseFrame {
     int recordCount{};
     size_t frameFloats=nativeFrameFloats;
 };
-vise_handle_t hooks[5]{},listener{},heartbeat{};
+vise_handle_t hooks[5]{},listener{},displayListener{},heartbeat{};
 Pass* original;
 Job *fastOriginal,*expressionOriginal,*clothOriginal;
 SocketOccupied* socketOriginal;
 Resolve* resolve;
 Skeleton* skeleton;
 FrameKey* frameKey;
+Resolve* resolvePhysical;
+FindEntityExtension* findEntityExtension;
+SetVisibilityReason* setVisibilityReason;
 const uint8_t* image;
 Scratch work;
 Map mapping;
@@ -49,6 +54,13 @@ std::atomic<unsigned> skinPaired{},skinMirrored{},branchMask{},failure{};
 vise::NativeHandle lastPed{};
 void* lastState;
 bool enabled;
+struct OffhandDisplay {
+    vise::NativeHandle ped,weapon;
+    int point{};
+};
+OffhandDisplay offhandDisplay;
+constexpr int holsterVisibilityReason=4;
+constexpr uint32_t holsterHiddenMask=~(1u<<holsterVisibilityReason);
 
 template<class T> T read(const void* p,size_t off){
     T value;
@@ -281,6 +293,71 @@ uint8_t socketOccupied(uint32_t entityId,uint32_t socket){
     return 1;
 }
 
+vise::NativeHandle weaponAt(vise::NativeHandle ped,int point){
+    vise::NativeCall call;
+    call.push_handle(ped);
+    call.push_i32(point);
+    if(host.invoke_native(0x650F4A03C4C6F56Cull,call)!=VISE_OK)return {};
+    return call.return_handle();
+}
+
+bool storedAt(const OffhandDisplay& display){
+    return display.weapon.valid() && weaponAt(display.ped,display.point)==display.weapon &&
+        weaponAt(display.ped,0)!=display.weapon && weaponAt(display.ped,1)!=display.weapon;
+}
+
+bool applyOffhandVisibility(vise::NativeHandle weapon,bool show){
+    __try {
+        auto object=resolvePhysical(&weapon);
+        if(!object || read<uint8_t>(object,0x30)!=4)return false;
+        if(!show){
+            setVisibilityReason(object,holsterVisibilityReason,false,true);
+            return true;
+        }
+        const auto extensionId=read<uint32_t>(image,0x92ab4d4);
+        if(extensionId>0x3d)return false;
+        auto extension=findEntityExtension(static_cast<uint8_t*>(object)+0x10,extensionId);
+        const auto mask=extension?read<uint32_t>(extension,8):~0u;
+        // The game combines several independent visibility conditions. Only
+        // lift the holster condition when it is the sole reason for hiding.
+        if(mask!=holsterHiddenMask){
+            char line[112];
+            std::snprintf(line,sizeof line,"[DTdisplay] left ES9 visibility mask=%08X, visible=%u",mask,
+                          unsigned(read<uint8_t>(object,0x34)&1));
+            host.log(VISE_LOG_INFO,line);
+            return false;
+        }
+        setVisibilityReason(object,holsterVisibilityReason,true,true);
+        const bool visible=(read<uint8_t>(object,0x34)&1)!=0;
+        host.log(VISE_LOG_INFO,visible?"[DTdisplay] left ES9 holster visibility enabled":
+                                       "[DTdisplay] left ES9 is still hidden after enabling holster visibility");
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){
+        host.log(VISE_LOG_WARN,"[DTdisplay] visibility query unavailable");
+        return false;
+    }
+}
+
+void restoreOffhandVisibility(){
+    const auto previous=offhandDisplay;
+    offhandDisplay={};
+    if(previous.ped.valid() && storedAt(previous))applyOffhandVisibility(previous.weapon,false);
+}
+
+void VISE_CALL displayEvent(void*,vise_str_view_t,vise_str_view_t payload){
+    if(!setVisibilityReason || payload.len!=1 || !payload.data || (payload.data[0]!='2' && payload.data[0]!='3'))return;
+    if(!enabled || GetTickCount64()>=deadline.load())return;
+    const int point=payload.data[0]-'0';
+    const OffhandDisplay display{lastPed,weaponAt(lastPed,point),point};
+    if(!storedAt(display))return;
+    vise::NativeCall call;
+    call.push_handle(display.weapon);
+    if(host.invoke_native(0xCBF8B37FBB89EB79ull,call)!=VISE_OK || call.return_u32()!=0x362C337E)return;
+    if(offhandDisplay.ped!=display.ped || offhandDisplay.weapon!=display.weapon || offhandDisplay.point!=point)
+        restoreOffhandVisibility();
+    if(applyOffhandVisibility(display.weapon,true))offhandDisplay=display;
+}
+
 void* resolveState(vise::NativeHandle id,uint32_t& entityId){
     __try {
         void* p=resolve(&id);
@@ -293,6 +370,7 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     std::string_view mode(payload.data?payload.data:"",payload.len);
     if(mode!="true"){
         deadline=0;
+        restoreOffhandVisibility();
         return;
     }
     if(failure==17)return;
@@ -330,6 +408,7 @@ void VISE_CALL tick(void*,double dt){
     if(elapsed<1)return;
     elapsed=0;
     if(enabled && GetTickCount64()>=deadline.load()){
+        restoreOffhandVisibility();
         target=nullptr;
         activePedId=0;
         enabled=false;
@@ -417,6 +496,20 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
         host.log(VISE_LOG_WARN,line);
     }else{
         host.log(VISE_LOG_INFO,"[DThand] left socket hook ready");
+    }
+    const uint8_t physicalStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x56,0x71,0x0e,0x00};
+    const uint8_t extensionStart[]={0x56,0x57,0x53,0x48,0x83,0xec,0x20,0x89,0xd6};
+    const uint8_t reasonStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x20};
+    const uint8_t extensionIdLoad[]={0x8b,0x15,0xf0,0x17,0x79,0x08};
+    if(!std::memcmp(base+0x350170,physicalStart,sizeof physicalStart) &&
+       !std::memcmp(base+0x4e8f440,extensionStart,sizeof extensionStart) &&
+       !std::memcmp(base+0xba2f00,reasonStart,sizeof reasonStart) &&
+       !std::memcmp(base+0xb19cde,extensionIdLoad,sizeof extensionIdLoad) &&
+       host.subscribe_event("double_trouble:es9:display",&displayEvent,nullptr,&displayListener)==VISE_OK){
+        resolvePhysical=reinterpret_cast<Resolve*>(img.base_address+0x350170);
+        findEntityExtension=reinterpret_cast<FindEntityExtension*>(img.base_address+0x4e8f440);
+        setVisibilityReason=reinterpret_cast<SetVisibilityReason*>(img.base_address+0xba2f00);
+        host.log(VISE_LOG_INFO,"[DTdisplay] left ES9 visibility ready");
     }
     if(auto st=host.subscribe_event("double_trouble:es9",&event,nullptr,&listener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
