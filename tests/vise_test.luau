@@ -29,12 +29,14 @@ local jointTags={
     skel_r_forearm=103,skel_l_forearm=104,
     skel_r_hand=105,skel_l_hand=106,
     skel_r_clavicle=107,skel_l_clavicle=108,
+    mh_sternum=109,mh_ribupper=110,mh_ribmid=111,
 }
 local sampledJoints={
-    [101]={9.50,20.25,3.5},[102]={9.50,19.75,3.5},
+    [101]={9.54,20.25,3.5},[102]={9.50,19.75,3.5},
     [103]={9.62,20.25,3.3},[104]={9.65,19.75,3.3},
     [105]={9.74,20.25,3.1},[106]={9.69,19.75,3.1},
-    [107]={9.50,20.20,3.5},[108]={9.50,19.80,3.5},
+    [107]={9.44,20.20,3.5},[108]={9.50,19.80,3.5},
+    [109]={9.86,20.01,3.4},[110]={10,20.01,3.4},[111]={10,20.01,3.2},
 }
 local vise={
     on_unload=function(fn) assert(type(fn)=="function") end,
@@ -409,8 +411,8 @@ advance(49)
 local logged=table.concat(records)
 assert(string.find(logged,"joint capture started",1,true))
 assert(string.find(logged,"joints mirror=true linked=true",1,true))
-assert(string.find(logged,"elbowPeakCm=3.00 wristPeakCm=5.00",1,true))
-assert(string.find(logged,"leftYCm=31.00 rightYCm=26.00 plane=body",1,true))
+assert(string.find(logged,"elbowPeakCm=3.61 wristPeakCm=5.39",1,true))
+assert(string.find(logged,"leftYCm=31.00 rightYCm=26.00 plane=torso anchor=sternum",1,true))
 assert(string.find(logged,"joint capture complete",1,true))
 f3=true
 tick(.05)

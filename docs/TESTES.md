@@ -385,3 +385,105 @@ Depois de recarregar o save, o jogador reproduziu a animação de esconder a ES9
 A reflexão atual usa o eixo lateral do corpo, expresso no referencial do peito por meio da cadeia até a raiz. A clavícula esquerda conserva o ponto de ligação com o tronco e sua rotação inicia a cadeia espelhada. O cálculo usa a mesma pose da direita em todos os movimentos. As rotações, posições e escalas da direita e do tronco compartilhado vêm da animação original.
 
 O ensaio local variou a rotação da raiz e do peito e conferiu ombro, cotovelo e pulso a partir da clavícula de cada lado. Em 120 poses do esqueleto de referência de 596 ossos, o erro máximo em relação ao plano do corpo ficou em 0,007 mm. Os 79 pares auxiliares continuaram a receber posição e escala. A captura do F3 passou a medir as diferenças dos braços desde as clavículas no eixo do corpo e a registrar a posição frente–trás dos pulsos. A verificação visual do pulo andando e da animação de esconder a ES9 ficou para a próxima partida.
+
+### Aproximação dos braços com a ES9 escondida
+
+O jogador confirmou que pulos e corrida ficaram mais precisos e mostrou as mãos se encontrando atrás do corpo ao esconder as ES9. A sonda temporária `DTclearance` mediu 2,65 cm entre os pulsos na pose parada, com o pulso esquerdo 3,01 cm à direita da posição lateral da coluna. A pose do braço esquerdo coincidiu com a reflexão do braço direito no eixo do corpo dentro de 0,03 cm. O deslocamento da pistola esquerda em relação ao pulso nessa amostra foi de 103,4 mm, coerente com o encaixe durante a reprodução. O `DTskin` registrou os 79 pares auxiliares com zero divergências na aplicação de rotação, posição e escala.
+
+Na pose baixa registrada, os pulsos ficaram separados por 38,75 cm, enquanto a distância lateral entre o cotovelo esquerdo e o centro do quadril ficou em 1,60 cm. Isso distingue o encontro das mãos atrás do corpo da aproximação do cotovelo ao quadril. As medições são de articulações e não incluem o volume da malha. O espelhamento atual calcula a pose por simetria e não testa a folga das mãos, das armas ou do braço em relação ao corpo.
+
+### Clavícula e ombro no referencial do peito
+
+Na comparação com o esqueleto visível, a base da clavícula esquerda ficou a até 0,04 cm da reflexão pelo peito. A extremidade junto ao ombro, porém, ficou até 12,70 cm distante desse mesmo reflexo em repouso. Durante a mira anterior, a diferença entre o plano do peito e o plano do corpo se aproximou de 90 graus. A composição das duas reflexões pode aplicar quase 180 graus à rotação esquerda, a partir da clavícula.
+
+Uma sonda de leitura calculou um ombro de referência a partir da clavícula espelhada no plano do peito. Em seguida, simulou IK de dois ossos do lado esquerdo, com o pulso espelhado no plano do corpo e o cotovelo espelhado orientando a dobra. A simulação preservou os comprimentos do braço e do antebraço. Alguns alvos exigiram recuo de até 3,59 cm em repouso e 0,66 cm em movimento para permanecer dentro do alcance do ombro ancorado. O ensaio comparou posições de articulações. Ainda falta validar orientação da arma, deformação da malha e folga em relação ao tronco e à mão direita. A pose executada no jogo continuou a da versão instalada.
+
+### IK de dois ossos com ombro ancorado ao peito
+
+A clavícula e a escápula esquerdas espelham a pose direita no referencial do peito. O IK usa o ombro resultante como âncora e reflete o pulso e a referência de dobra do cotovelo no eixo do corpo. A resolução mantém os comprimentos dos dois segmentos e a rotação do punho em relação ao antebraço. A mesma resolução é usada em todos os movimentos. A folga é calculada pela largura de repouso dos ombros e pelas posições do tronco e da mão direita. Ela usa as articulações como referência para o espaço ocupado pelo corpo e pela empunhadura.
+
+O ensaio com 120 poses e 596 ossos verificou erros abaixo de 0,002 mm no alvo resolvido e no comprimento dos segmentos. Os canais da direita e os 79 pares auxiliares passaram nas verificações. O `DTik` informa o pico de deslocamento por folga, o ajuste por alcance e as avaliações sem solução válida. A validação visual das transições, da empunhadura e da folga em jogo continua pendente.
+
+### Correção do sentido da folga no IK
+
+Na primeira partida com o IK, o pulso esquerdo ficou ao lado do braço direito durante diferentes movimentos. O `DTik` chegou a registrar 760,44 mm de deslocamento por folga sem falha de solução. O alvo já estava no lado errado antes da aplicação no esqueleto. A reflexão é invariante ao sentido do vetor que define o plano. A primeira versão reutilizava esse vetor para indicar o lado externo do braço, que depende do sentido anatômico.
+
+A direção da folga agora vem das origens das coxas no quadril animado. Quando essa referência não está disponível, a orientação das clavículas fornece o sentido. A resolução do alcance também mantém a restrição lateral quando a projeção radial traria o alvo de volta para dentro do corpo.
+
+O teste reproduziu a inversão do vetor de reflexão no esqueleto de referência de 596 ossos por 120 poses. O pulso esquerdo permaneceu à esquerda do centro do tronco no eixo anatômico, com pelo menos 27,50 mm de separação lateral nesse ensaio. Os 79 pares auxiliares continuaram ativos e os canais direitos permaneceram iguais byte a byte. O campo `peakWristCrossMm` permite acompanhar qualquer cruzamento do pulso na próxima partida.
+
+### Espelhamento direto com a dobra do cotovelo preservada
+
+Na partida seguinte, o `DTik` mostrou zero falhas de solução e zero cruzamentos do pulso. A captura de articulações mostrou que o IK ainda podia alterar a forma do braço. Em um pulo, a flexão mediu 56,27 graus no cotovelo direito e 0,05 grau no esquerdo. Em outro trecho, com a ES9 atrás, o esquerdo dobrou 127,81 graus enquanto o direito dobrou 60,95 graus. Na amostra de pulos, a projeção do braço inteiro no eixo do corpo reduziu o maior desvio frente–trás previsto de 25,54 para 11,33 cm em comparação com o plano do peito.
+
+A versão atual espelha diretamente os ramos esquerdos correspondentes do tronco, do ombro e do braço. O ombro conserva a âncora no peito e uma única rotação no braço superior orienta toda a cadeia no eixo do corpo. A correção de folga atua sobre essa rotação, preservando o ângulo do cotovelo e a empunhadura. Os canais da coluna compartilhada e da direita conservam a pose do jogo. A folga usa posições das articulações como aproximação do espaço ocupado.
+
+Os testes locais mantiveram a dobra do cotovelo, a empunhadura e os canais da direita. Em 120 poses do esqueleto de referência, o erro no alvo e no comprimento dos segmentos ficou abaixo de 0,002 mm. Os 79 pares auxiliares continuaram ativos. O log `DTarm` registra a diferença angular dos cotovelos, o ajuste de folga e os cruzamentos do pulso. A validação visual do pulo, da corrida e da pose com a arma atrás fica para a próxima partida.
+
+### Espelhamento direto do tronco superior
+
+Na partida seguinte, o jogador ainda observou movimento extra na esquerda e um desvio ao esconder a ES9 atrás do corpo. O `DTarm` registrou até 108,05 mm de deslocamento no alvo do pulso devido à folga da versão anterior. O `DTskin` confirmou a aplicação dos canais substituídos na saída da avaliação. A leitura não distingue alterações posteriores da malha ou da roupa.
+
+A nova versão usa a pose direita do mesmo instante como referência para todos os movimentos. A rotação, o deslocamento e a escala são transferidos em relação ao esqueleto de repouso, desde os ramos laterais do tronco superior até os dedos. A clavícula e a escápula acompanham o peito pelo próprio esqueleto. O lado direito, os ossos centrais compartilhados e os controles de encaixe continuam com os canais do jogo.
+
+Em 120 poses simuladas no esqueleto de referência de 596 ossos, os 116 pares receberam os três canais. Trocar a animação aplicada na esquerda produziu a mesma saída espelhada, e os canais do lado direito e os centrais foram preservados byte a byte. O erro máximo do pulso no ensaio foi de 0,0015 mm. O `DTarm` identifica a versão pelo campo `mode=direct`. A revisão visual do pulo, da corrida e da pose de esconder a ES9 fica para a próxima partida.
+
+### Influência do tronco no espelhamento direto
+
+O jogador observou menos movimento extra na esquerda, com diferença ainda visível ao se mover. Em um trecho com 10.630 avaliações espelhadas, o `DTskin` registrou 1.233.080 verificações de ossos, sem divergência de rotação, posição ou escala na saída da avaliação. O `DTarm` manteve a diferença de flexão dos cotovelos em 0,00 grau na precisão do log.
+
+A sonda `DTspace` comparou o vetor da clavícula ao pulso de cada braço em 1.865 amostras com a dupla ativa. A primeira referência usa o eixo lateral animado de `SKEL_SPINE6`. A segunda usa o eixo lateral do personagem. A sonda mediu as posições dos ossos expostas pelo jogo.
+
+| Movimento | Diferença máxima pelo eixo do peito | Diferença máxima pelo eixo do personagem |
+| --- | ---: | ---: |
+| Caminhada | 0,08 cm | 36,03 cm |
+| Corrida | 0,11 cm | 39,81 cm |
+| Pulo | 0,16 cm | 46,41 cm |
+
+No quadro com 46,41 cm de diferença em relação ao eixo do personagem, o pulso esquerdo estava a 0,04 cm do reflexo pelo peito, cujo eixo estava inclinado 28,76 graus. A diferença acompanhou o giro do tronco compartilhado. Bloquear uma camada local do braço esquerdo manteria esse giro herdado. A pose específica de esconder a arma ficou sem marcação isolada na captura.
+
+### Eixo do personagem com articulação do ombro ancorada
+
+A clavícula e a escápula continuam espelhadas no referencial do peito. O eixo lateral do personagem orienta a reflexão a partir da articulação do ombro esquerdo, preservando sua posição na extremidade da clavícula. O braço, o cotovelo, o pulso e os dedos usam a mesma transformação em todos os movimentos. A cópia usa a pose direita do mesmo instante, com a dobra do cotovelo e a empunhadura. O complemento preserva os canais da direita e da coluna compartilhada.
+
+O ensaio local com 120 poses do esqueleto de referência, de 596 ossos, variou a rotação da raiz e do peito. O erro máximo nos pontos medidos do braço em relação ao reflexo no eixo do personagem foi de 0,0020 mm. O desvio máximo da âncora entre clavícula e ombro foi de 0,0002 mm. Os 116 pares espelhados passaram nas verificações, e os canais da direita e dos ossos centrais foram preservados byte a byte.
+
+O `DTarm` identifica a versão com `mode=character axisAnchor=shoulder`. A captura do F3 mede os vetores dos cotovelos e pulsos em relação aos respectivos ombros. A validação visual em jogo fica para o pulo e a pose de esconder a ES9.
+
+### IK com alvos espelhados de pulso e cotovelo
+
+Na partida seguinte, o jogador avaliou mal o resultado da rotação em torno do ombro. O `DTarm` registrou a mesma flexão nos dois cotovelos e o `DTskin` confirmou a aplicação dos canais nos 116 pares durante a observação. Esses contadores medem o esqueleto durante a avaliação.
+
+O IK usa as posições absolutas do pulso e do cotovelo direitos refletidas no eixo lateral do personagem. A clavícula e a escápula acompanham o peito e dão ao braço esquerdo sua âncora. O pulso tem prioridade. Se exceder o alcance, o IK o projeta para a posição alcançável mais próxima. Com o pulso resolvido, o cotovelo ocupa o ponto viável mais próximo do seu alvo espelhado. Os comprimentos do braço e do antebraço, a pose espelhada dos dedos e a orientação espelhada da empunhadura são preservados. A mesma operação atende todos os movimentos e escreve somente nos ossos da esquerda.
+
+O ensaio com 120 poses simuladas no esqueleto de 596 ossos variou a posição e a rotação da raiz e do peito. Incluiu 59 alvos de pulso alcançáveis e 61 fora do alcance. A reconstrução do esqueleto chegou à solução com erro máximo de 0,0009 mm no pulso e de 0,0006 mm na projeção do cotovelo. Os 116 pares passaram nas verificações e os canais da direita e dos ossos centrais permaneceram iguais byte a byte.
+
+O `DTarm` usa `mode=ik`. O campo `peakWristReachMm` mede quanto o alvo do pulso recuou por alcance. `peakElbowTargetMm` mede a diferença entre o cotovelo resolvido e o espelho desejado, e `peakElbowSolveMm` verifica a aplicação da solução no esqueleto. A captura do F3 compara os pontos absolutos no eixo do personagem. A validação visual em jogo fica pendente.
+
+### IK da clavícula com o peito como âncora
+
+Na partida com o IK de dois ossos, o jogador viu a mão espelhada e o cotovelo esquerdo mais reto ao esconder a ES9 atrás do corpo. O `DTarm` registrou trechos com erro de alcance do pulso de 0,00 mm, erro de aplicação do cotovelo de 0,00 mm e distância de até 80,86 mm entre o cotovelo e o alvo. O ombro fixo no peito determinava quais posições o cotovelo podia alcançar com o pulso fixado.
+
+A sonda `DTpivot` registrou 1.582 amostras em jogo. O modelo em que a clavícula pode girar livremente exigiu até 94 graus de rotação em relação à pose inicial. O IK experimental limita o giro a 30 graus, conserva os comprimentos da clavícula, do braço e do antebraço e preserva o alcance do pulso. O cotovelo usa o resultado mais próximo do alvo para o ombro calculado. A mesma restrição vale em todos os movimentos.
+
+A repetição local conseguiu reproduzir o IK anterior em 1.577 amostras. No conjunto de 91 amostras em baixa velocidade com o pulso direito mais de 20 cm atrás do eixo do personagem, o desvio mediano do cotovelo caiu de 17,80 para 9,34 cm. O desvio mediano do pulso caiu de 4,83 cm para menos de 0,01 cm. Nos 51 quadros de pulo, o desvio mediano do cotovelo caiu de 7,07 para 0,01 cm. Em cinco amostras do conjunto completo, o desvio do cotovelo aumentou mais de 1 mm. A repetição preservou o alcance do pulso em todas as amostras comparáveis.
+
+No ensaio com 120 poses do esqueleto de 596 ossos, o giro máximo foi de 30 graus e o erro de comprimento da clavícula ficou abaixo de 0,001 mm. A avaliação conservou os 116 pares espelhados e os canais originais do lado direito e dos ossos centrais.
+
+O `DTarm` usa `mode=ik_clavicle`. O campo `peakClavicleTurnDeg` mede a rotação desde a pose espelhada pelo peito. As medidas do pulso e do cotovelo continuam no mesmo registro. A validação visual fica para a próxima partida.
+
+### Plano de espelhamento na frente do tórax
+
+O jogador observou deformações no trecho entre ombro e cotovelo, inclusive ao agachar, e mostrou a ES9 esquerda apontando para o lado durante a mira. Na sessão com `mode=ik_clavicle`, o `DTarm` confirmou a aplicação da solução nas articulações, com desvios do alvo do cotovelo durante o movimento. A checagem dos ossos descreve a pose calculada. O resultado na malha depende do teste visual.
+
+A sonda `DTtorso` registrou 886 amostras completas. Nas amostras de mira, a troca do eixo do personagem pelo plano do tórax deslocou o alvo do pulso em 58,4 cm na mediana e reorientou a referência do antebraço em 90,1 graus. Nas amostras de pose baixa, a direção prevista mudou 24,2 graus e o alvo do pulso mudou 26,0 cm na mediana. Essas medidas comparam os alvos calculados a partir da pose direita registrada.
+
+O plano passa pelo esterno e acompanha a linha central das costelas. O IK usa esse plano para ombro, cotovelo, pulso e empunhadura em todos os movimentos. O ombro continua ligado à clavícula, e as rotações do braço e do antebraço partem da mesma pose direita espelhada. O limite de 30 graus da clavícula e a prioridade do pulso permanecem no cálculo. O complemento preserva os canais da direita e dos ossos centrais.
+
+Os testes locais passaram em 120 poses do esqueleto de 596 ossos, com os 116 pares ativos. Na reconstrução em coordenadas do personagem, os desvios de aplicação do pulso e do cotovelo ficaram abaixo de 0,002 mm em relação aos pontos resolvidos. O `DTarm` usa `mode=ik_torso`. `torsoFallback` conta as avaliações que recorreram ao plano básico do peito por falta de referências válidas. A captura do F3 identifica o plano com `plane=torso anchor=sternum`. A deformação da malha e a orientação visual das duas ES9 ainda precisam de confirmação em jogo.
+
+### Espelhamento nas etapas de pose e roupa
+
+O complemento C++ segue a ordem do VI Emotes. Aplica a pose antes da avaliação normal e rápida, depois da árvore de animação e antes e depois da simulação de roupa. Cada etapa lê a direita no próprio buffer e reflete as transformações do braço e dos auxiliares correspondentes nas bases do esqueleto. Durante o teste com a dupla de ES9, a rotina usa reflexão direta e mantém os canais da direita e do tronco. Canal ausente ou compartilhado fica com o valor do jogo. [Código do VI Emotes](https://github.com/skicarver522/VI-Emotes/blob/main/poseplug/src/plugin.cpp#L2499-L2615).
+
+O `DTpasses` registra as aplicações por etapa, os canais ignorados e os buffers rejeitados. A avaliação rápida só aparece quando o motor escolhe esse caminho. No teste em jogo, compare a região entre a clavícula e o cotovelo ao agachar e ao esconder a ES9 atrás do corpo.

@@ -628,6 +628,9 @@ for _,side in ipairs({"l","r"}) do
     chain(color,false,{"skel_spine6",prefix.."clavicle",prefix.."upperarm",prefix.."forearm",prefix.."hand"})
     chain(color,false,{"skel_pelvis",prefix.."thigh",prefix.."calf",prefix.."foot",prefix.."toe0"})
 end
+boneId("mh_sternum")
+boneId("mh_ribupper")
+boneId("mh_ribmid")
 local mainBoneCount=#boneNames
 for _,side in ipairs({"l","r"}) do
     local prefix="skel_"..side.."_"
@@ -651,15 +654,23 @@ local function reflectionErrors(ped,points)
         if not p then return nil end
         return vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",ped,p[1],p[2],p[3])
     end
-    local ax,ay,az=modelPoint("skel_r_clavicle")
-    local bx,by,bz=modelPoint("skel_l_clavicle")
-    if not ax or not bx then return nil,nil end
-    -- Measure both arm vectors from their own clavicle in entity space.
+    local cx,cy,cz=modelPoint("mh_sternum")
+    local ux,uy,uz=modelPoint("mh_ribupper")
+    local mx,my,mz=modelPoint("mh_ribmid")
+    if not cx or not ux or not mx then return nil,nil end
+    local fx,fy,fz=cx-ux,cy-uy,cz-uz
+    local upX,upY,upZ=ux-mx,uy-my,uz-mz
+    local nx,ny,nz=fy*upZ-fz*upY,fz*upX-fx*upZ,fx*upY-fy*upX
+    local normalLength=math.sqrt(nx*nx+ny*ny+nz*nz)
+    local sidesLength=math.sqrt((fx*fx+fy*fy+fz*fz)*(upX*upX+upY*upY+upZ*upZ))
+    if normalLength<=1e-7 or normalLength<.1*sidesLength then return nil,nil end
+    nx,ny,nz=nx/normalLength,ny/normalLength,nz/normalLength
     local function errorFrom(part)
         local rx,ry,rz=modelPoint("skel_r_"..part)
         local lx,ly,lz=modelPoint("skel_l_"..part)
         if not rx or not lx then return nil end
-        local err=100*math.sqrt(distanceSquared(ax-rx,ry-ay,rz-az,lx-bx,ly-by,lz-bz))
+        local d=2*((rx-cx)*nx+(ry-cy)*ny+(rz-cz)*nz)
+        local err=100*math.sqrt(distanceSquared(rx-d*nx,ry-d*ny,rz-d*nz,lx,ly,lz))
         return err,100*ly,100*ry
     end
     local elbow=errorFrom("forearm")
@@ -722,7 +733,7 @@ local function readJoints(dt)
         if debugView.logIn<=0 or debugView.capture==0 then
             debugView.logIn=.25
             local speed=vise.native.call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)
-            log(string.format("joints mirror=%s linked=%s speed=%.2f upperR=%.1f upperL=%.1f foreR=%.1f foreL=%.1f cm elbowPeakCm=%.2f wristPeakCm=%.2f samples=%d leftYCm=%.2f rightYCm=%.2f plane=body",
+            log(string.format("joints mirror=%s linked=%s speed=%.2f upperR=%.1f upperL=%.1f foreR=%.1f foreL=%.1f cm elbowPeakCm=%.2f wristPeakCm=%.2f samples=%d leftYCm=%.2f rightYCm=%.2f plane=torso anchor=sternum",
                 tostring(debugView.mirror),tostring(attempted.hand~=nil),speed,
                 lengths[1] or -1,lengths[2] or -1,lengths[3] or -1,lengths[4] or -1,
                 debugView.elbowError,debugView.wristError,debugView.jointSamples,leftY or 0,rightY or 0))

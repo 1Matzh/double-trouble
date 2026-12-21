@@ -72,7 +72,7 @@ Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime-
 O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, use novamente a opção de inclusão do menu **F3**. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
 Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
 
-A dupla de ES9 espelha a pose que o jogo acabou de avaliar na direita. A mesma operação é usada em repouso, movimento, mira, disparo e recarga. O complemento C++ usa o eixo lateral do corpo para espelhar a cadeia esquerda a partir da clavícula. Os ossos auxiliares também recebem deslocamentos e fatores de escala relativos à pose de repouso. Use o menu **F3** para comparar com o espelhamento desligado, exibir o esqueleto e os dedos, medir os braços em centímetros ou gravar 12 segundos de diagnóstico. Consulte os [testes do espelhamento e do menu](docs/TESTES.md#menu-f3-e-rotações-do-esqueleto).
+A dupla de ES9 usa a pose direita de cada avaliação. O complemento C++ segue a ordem do VI Emotes e aplica a reflexão aos canais exclusivos da esquerda na avaliação normal, na avaliação rápida, após a árvore de animação e antes e depois da simulação de roupa. O log `DTpasses` mostra quais etapas receberam a pose. Use o menu **F3** para comparar com o espelhamento desligado, exibir o esqueleto e os dedos, medir os braços em centímetros ou gravar 12 segundos de diagnóstico. Consulte os [testes do espelhamento em cada etapa](docs/TESTES.md#espelhamento-nas-etapas-de-pose-e-roupa).
 
 ### Iniciar diretamente pelo executável
 
@@ -84,4 +84,4 @@ Com o jogo fechado e a variável `VODKA_DIR` configurada, use `./double-trouble.
 
 ## Licença
 
-[GPL-3.0-or-later](LICENSE). O VISE tem [licença MIT](LICENSE-VISE.txt).
+[GPL-3.0-or-later](LICENSE). O VISE e os trechos de integração de pose adaptados do VI Emotes têm licença MIT. [VISE](LICENSE-VISE.txt) · [VI Emotes](LICENSE-VI-Emotes.txt).

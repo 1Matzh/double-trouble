@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +10,12 @@ struct V { float x,y,z,w; };
 struct Tr { V q,p,s; };
 struct Record { uint16_t pos,rot,scale,extra[3]; };
 static_assert(sizeof(Tr)==48 && sizeof(Record)==12);
+constexpr size_t nativeFrameFloats=0x8000;
+constexpr unsigned channelOffset(uint16_t id){return id&0x7fff;}
+inline bool fitsChannel(uint16_t id,size_t frameFloats){
+    const auto offset=channelOffset(id);
+    return offset%4==0 && offset+4<=frameFloats;
+}
 inline V add(V a,V b){return {a.x+b.x,a.y+b.y,a.z+b.z,0};}
 inline V sub(V a,V b){return {a.x-b.x,a.y-b.y,a.z-b.z,0};}
 inline V mul(V a,float b){return {a.x*b,a.y*b,a.z*b,0};}
@@ -101,16 +108,26 @@ inline constexpr const char* deformation[]={
     "mh_%c_finger41","mh_%c_finger40top","mh_%c_finger40bulge","mh_%c_handside",
     "skel_%c_finger13","skel_%c_finger23","skel_%c_finger33","skel_%c_finger43",
     "bm_%c_pectoralis","bm_%c_pectoralislo","mh_%c_pecupper",
-    "skel_%c_collarbone","mh_%c_pec","mh_%c_sterno","bm_%c_spine3pinch"
+    "skel_%c_collarbone","mh_%c_pec","mh_%c_sterno","bm_%c_spine3pinch",
+    "bm_%c_mastoid0","bm_%c_neckback0","mh_%c_scm",
+    "mh_%c_trap","bm_%c_trap","bm_%c_mastoid1","bm_%c_neckback1",
+    "bm_%c_mastoid2","bm_%c_neckback2","mh_%c_scm_target",
+    "bm_%c_breast","sec_%c_full_breast","sec_%c_mid_breast","bm_%c_bot_breast","bm_%c_top_breast",
+    "bm_%c_spine1","bm_%c_spine0","bm_%c_rearspine0"
 };
 constexpr int deformationCount=sizeof(deformation)/sizeof(deformation[0]);
+constexpr const char* skinParents[]={
+    "mh_sternum","skel_spine6","bm_neck2","skel_neck1","bm_head","skel_head","mh_ribmid","bm_spine1","bm_spine0"
+};
+constexpr int skinParentCount=sizeof(skinParents)/sizeof(skinParents[0]);
 struct Pair { int right=-1,left=-1; };
+struct SharedBone { int index=-1; };
 struct Map {
     int right[pairs],left[pairs];
     Pair thigh{},knee{},foot{};
     Pair branch[branchCount]{};
     Pair skin[deformationCount]{};
-    int sternum=-1;
+    SharedBone skinParent[skinParentCount]{};
     int anchor[3]={-1,-1,-1};
     int rib[3]={-1,-1,-1};
 };
@@ -274,13 +291,14 @@ struct Scratch {
     int slot[maxBones];
     Bone bones[maxBones];
     Tr local[maxBones];
-    V restQ[maxBones],poseQ[maxBones],restP[maxBones],plane[maxBones];
+    V restQ[maxBones],poseQ[maxBones],poseS[maxBones],restP[maxBones],plane[maxBones];
     bool target[maxBones];
     uint8_t geometry[maxBones];
     int peer[maxBones];
     unsigned helpers,unpaired;
-    float wristError,shoulderError,bodyAngle;
-    bool limited,bodyAxisResolved;
+    float wristError,shoulderError,elbowBendErrorDeg;
+    float wristReachMm,elbowTargetMm,elbowSolveMm,clavicleTurnDeg;
+    bool limited,torsoFallback;
     unsigned branchMask,ribMask;
     unsigned skinPaired,skinMirrored;
     unsigned positionsMirrored,scalesMirrored;
@@ -394,11 +412,11 @@ struct LegPhase {
 };
 // Express the body's bind lateral axis in the evaluated chest frame. The
 // full chain gives model coordinates, before the entity is placed in world space.
-inline bool resolveBodyNormal(const Scratch& s,int common,V n,bool includeRoot,V& axis){
+inline bool resolveBodyNormal(const Scratch& s,int common,V n,V& axis){
     V rest{0,0,0,1},live=rest;
     for(int i=common;i>=0;){
         const int parent=s.bones[i].parent;
-        if(parent==-1 && !includeRoot)break;
+        if(parent==-1)break;
         if(parent < -1 || parent>=i || s.slot[i]<0)return false;
         V a=s.bones[i].rest.q,b=s.local[i].q;
         if(!unit(a) || !unit(b))return false;
@@ -411,12 +429,229 @@ inline bool resolveBodyNormal(const Scratch& s,int common,V n,bool includeRoot,V
     axis=result;
     return true;
 }
+inline bool finiteAxes(V v){return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);}
+inline V perAxis(V a,V b){return {a.x*b.x,a.y*b.y,a.z*b.z,0};}
+// Locate the chest in model space, including the evaluated root translation.
+inline bool characterFrame(const Scratch& s,int chest,Tr& frame){
+    int path[maxBones],length=0;
+    for(int i=chest;i>=0;){
+        const int parent=s.bones[i].parent;
+        if(parent < -1 || parent>=i || s.slot[i]<0)return false;
+        path[length++]=i;
+        i=parent;
+    }
+    frame={{0,0,0,1},{},{1,1,1,0}};
+    while(length){
+        const auto& joint=s.local[path[--length]];
+        V rotation=joint.q;
+        if(!unit(rotation) || !finiteAxes(joint.p) || !finiteAxes(joint.s))return false;
+        frame.p=add(frame.p,turn(frame.q,perAxis(frame.s,joint.p)));
+        frame.q=product(frame.q,rotation);
+        frame.s=perAxis(frame.s,joint.s);
+    }
+    return unit(frame.q) && finiteAxes(frame.p) && finiteAxes(frame.s);
+}
 // Change the reflection plane with a proper rotation: S(axis) * S(n).
 inline V mirrorPlane(V n,V axis){
     V q=cross(n,axis);
     q.w=dot(n,axis);
     if(q.w<0)q={-q.x,-q.y,-q.z,-q.w};
     return q;
+}
+inline V chestPosition(const Scratch& s,int common,int i,bool scaled){
+    V p{};
+    while(i!=common){
+        const int parent=s.bones[i].parent;
+        const V offset=scaled?perAxis(s.local[i].p,s.poseS[parent]):s.local[i].p;
+        p=add(p,turn(s.poseQ[parent],offset));
+        i=parent;
+    }
+    return p;
+}
+inline float magnitude(V v){return std::sqrt(dot(v,v));}
+inline V direction(V v,V fallback){
+    const float length=magnitude(v);
+    return length>1e-5f && std::isfinite(length)?mul(v,1/length):fallback;
+}
+inline V perpendicular(V v,V axis){return sub(v,mul(axis,dot(v,axis)));}
+inline V anyPerpendicular(V axis){
+    const V basis=std::fabs(axis.x)<.8f?V{1,0,0,0}:V{0,1,0,0};
+    return direction(perpendicular(basis,axis),{0,0,1,0});
+}
+inline float clampUnit(float cosine){return std::fmax(-1.f,std::fmin(1.f,cosine));}
+inline V withAxialComponent(V axis,float component,V preferred,V fallback){
+    const V rim=direction(perpendicular(preferred,axis),direction(perpendicular(fallback,axis),anyPerpendicular(axis)));
+    const float radial=std::sqrt(std::fmax(0.f,1-component*component));
+    return add(mul(axis,component),mul(rim,radial));
+}
+inline V segmentRotation(V from,V to,V pole){
+    from=direction(from,{1,0,0,0});
+    to=direction(to,from);
+    const V halfway=direction(add(from,to),{});
+    if(dot(halfway,halfway)<.5f)return direction(perpendicular(pole,from),anyPerpendicular(from));
+    V rotation=cross(from,halfway);
+    rotation.w=dot(from,halfway);
+    return rotation;
+}
+struct ArmPoints { V elbow,wrist; };
+inline V closestOnSphere(V center,float radius,V goal,V other,float minDistance,float maxDistance,V fallback){
+    const V desired=direction(sub(goal,center),fallback);
+    const V separation=sub(center,other);
+    const float distance=magnitude(separation);
+    if(distance<=1e-5f)return add(center,mul(desired,radius));
+    const V axis=mul(separation,1/distance);
+    const float squareBase=distance*distance+radius*radius,factor=2*distance*radius;
+    const float lower=clampUnit((minDistance*minDistance-squareBase)/factor);
+    const float upper=clampUnit((maxDistance*maxDistance-squareBase)/factor);
+    const float component=dot(desired,axis);
+    const float limited=std::fmax(lower,std::fmin(upper,component));
+    const V projected=limited==component?desired:withAxialComponent(axis,limited,desired,fallback);
+    return add(center,mul(projected,radius));
+}
+
+// Keep the clavicle in a cone around its chest-mirrored pose. Intersect the
+// cone with the wrist's reach range, so shoulder motion cannot worsen reach.
+constexpr float clavicleMinAlignment=.86602540f; // 30 degrees
+inline V limitShoulder(V base,V pivot,V goal,V wrist,float minimum,float maximum){
+    const float length=magnitude(sub(pivot,base));
+    const V original=mul(sub(pivot,base),1/length);
+    V wanted=direction(sub(goal,base),original);
+    if(dot(wanted,original)<clavicleMinAlignment)
+        wanted=withAxialComponent(original,clavicleMinAlignment,wanted,sub(wrist,base));
+
+    const V toWrist=sub(wrist,base);
+    const float separation=magnitude(toWrist);
+    if(separation<=1e-5f)return add(base,mul(wanted,length));
+    const float previousReach=magnitude(sub(wrist,pivot));
+    minimum=std::fmin(minimum,previousReach);
+    maximum=std::fmax(maximum,previousReach);
+    const V axis=mul(toWrist,1/separation);
+    const float squareBase=separation*separation+length*length,factor=2*separation*length;
+    const float component=dot(wanted,axis);
+    const float low=clampUnit((squareBase-maximum*maximum)/factor);
+    const float high=clampUnit((squareBase-minimum*minimum)/factor);
+    const float limit=std::fmax(low,std::fmin(high,component));
+    if(limit==component)return add(base,mul(wanted,length));
+
+    // At the reach boundary the shoulder lies on a circle. Pick the closest
+    // direction on its arc that is also inside the clavicle cone.
+    const float radius=std::sqrt(std::fmax(0.f,1-limit*limit));
+    const V coneSide=perpendicular(original,axis);
+    const float coneWidth=magnitude(coneSide);
+    const V center=mul(axis,limit);
+    if(radius<=1e-5f || coneWidth<=1e-5f){
+        const V result=withAxialComponent(axis,limit,wanted,original);
+        return dot(original,result)>=clavicleMinAlignment-1e-5f?add(base,mul(result,length)):pivot;
+    }
+    const V inward=mul(coneSide,1/coneWidth);
+    V rim=direction(perpendicular(wanted,axis),inward);
+    const float required=clampUnit((clavicleMinAlignment-dot(original,center))/(radius*coneWidth));
+    if(dot(rim,inward)<required)rim=withAxialComponent(inward,required,rim,cross(axis,inward));
+    return add(base,mul(add(center,mul(rim,radius)),length));
+}
+
+inline V solveShoulder(V base,V pivot,ArmPoints initial,ArmPoints target,V shoulderTarget){
+    const float clavicle=magnitude(sub(pivot,base));
+    const float upper=magnitude(sub(initial.elbow,pivot));
+    const float fore=magnitude(sub(initial.wrist,initial.elbow));
+    if(!(clavicle>1e-4f && upper>1e-4f && fore>1e-4f) || !finiteAxes(target.elbow) || !finiteAxes(target.wrist))return pivot;
+    const float outer=clavicle+upper+fore;
+    if(!std::isfinite(outer))return pivot;
+    const float inner=std::fmax(0.f,2*std::fmax(clavicle,std::fmax(upper,fore))-outer);
+    const V toWrist=sub(target.wrist,base);
+    const float reach=std::fmax(inner,std::fmin(outer,magnitude(toWrist)));
+    const V unclippedWrist=add(base,mul(direction(toWrist,direction(sub(initial.wrist,base),{1,0,0,0})),reach));
+    const V initialFore=direction(sub(initial.elbow,initial.wrist),{0,0,1,0});
+    const V elbow=closestOnSphere(unclippedWrist,fore,target.elbow,base,std::fabs(clavicle-upper),clavicle+upper,initialFore);
+    const V desired=closestOnSphere(base,clavicle,shoulderTarget,elbow,upper,upper,direction(sub(pivot,base),{1,0,0,0}));
+    return limitShoulder(base,pivot,desired,target.wrist,std::fabs(upper-fore),upper+fore);
+}
+
+inline bool solveArm(V pivot,ArmPoints initial,ArmPoints target,ArmPoints& solved){
+    const V initialUpper=sub(initial.elbow,pivot);
+    const float upper=magnitude(initialUpper);
+    const float fore=magnitude(sub(initial.wrist,initial.elbow));
+    if(!(upper>1e-4f && fore>1e-4f) || !finiteAxes(target.elbow) || !finiteAxes(target.wrist))return false;
+    const V reach=sub(target.wrist,pivot);
+    const float wanted=magnitude(reach);
+    if(!std::isfinite(wanted) || !std::isfinite(upper+fore))return false;
+    const V initialDirection=direction(sub(initial.wrist,pivot),direction(initialUpper,{1,0,0,0}));
+    const V axis=direction(reach,initialDirection);
+    const float distance=std::fmin(upper+fore,std::fmax(wanted,std::fmax(1e-5f,std::fabs(upper-fore))));
+    solved.wrist=add(pivot,mul(axis,distance));
+    // Intersect the shoulder and wrist spheres. Project the mirrored elbow
+    // onto their circle to keep it as close to the target as reach permits.
+    const float along=(distance*distance+(upper-fore)*(upper+fore))/(2*distance);
+    const float radius=std::sqrt(std::fmax(0.f,(upper-along)*(upper+along)));
+    const V initialBend=direction(perpendicular(initialUpper,axis),anyPerpendicular(axis));
+    const V bend=direction(perpendicular(sub(target.elbow,pivot),axis),initialBend);
+    solved.elbow=add(pivot,add(mul(axis,along),mul(bend,radius)));
+    return finiteAxes(solved.elbow) && finiteAxes(solved.wrist);
+}
+
+struct ReflectionPlane { V center,normal; bool anatomical; };
+inline ReflectionPlane torsoReflection(const Scratch& s,const Map& m,int count,const Tr& chest,V bindNormal){
+    const V bindCenter=mul(add(s.restP[m.left[0]],s.restP[m.right[0]]),.5f);
+    const ReflectionPlane fallback{bindCenter,bindNormal,false};
+    const int front=m.skinParent[0].index,upper=m.rib[0],middle=m.rib[1];
+    auto valid=[&](int i){return i>=0 && i<count && s.slot[i]>=0;};
+    if(!valid(front) || !valid(upper) || !valid(middle))return fallback;
+    Tr sternum{},upperRib{},middleRib{};
+    if(!characterFrame(s,front,sternum) || !characterFrame(s,upper,upperRib) ||
+       !characterFrame(s,middle,middleRib))return fallback;
+    // The sternum supplies the front point. The rib centers supply the
+    // lengthwise direction so the plane follows the torso through a turn.
+    const V forward=direction(sub(sternum.p,upperRib.p),{});
+    const V up=direction(sub(upperRib.p,middleRib.p),{});
+    const V lateral=cross(forward,up);
+    if(dot(lateral,lateral)<.01f)return fallback;
+    const V modelToChest=inv(chest.q);
+    return {turn(modelToChest,sub(sternum.p,chest.p)),turn(modelToChest,direction(lateral,{})),true};
+}
+
+inline bool applyLeftArmIK(Scratch& s,const Map& m,int common,int count,V n,ReflectionPlane plane,
+                           const bool* needed,const int* source){
+    auto point=[&](int i){return chestPosition(s,common,i,true);};
+    const int clavicle=m.left[0],upper=m.left[1],fore=m.left[2],hand=m.left[3];
+    auto mirrorPoint=[&](V p){return sub(p,mul(plane.normal,2*dot(sub(p,plane.center),plane.normal)));};
+    const V base=point(clavicle),oldPivot=point(upper);
+    const ArmPoints initial{point(fore),point(hand)};
+    const ArmPoints target{mirrorPoint(point(m.right[2])),mirrorPoint(point(m.right[3]))};
+    const V pivot=solveShoulder(base,oldPivot,initial,target,mirrorPoint(point(m.right[1])));
+    const V shift=sub(pivot,oldPivot);
+    const ArmPoints translated{add(initial.elbow,shift),add(initial.wrist,shift)};
+    ArmPoints solved{};
+    if(!solveArm(pivot,translated,target,solved))return false;
+    s.wristReachMm=1000*magnitude(sub(solved.wrist,target.wrist));
+    s.elbowTargetMm=1000*magnitude(sub(solved.elbow,target.elbow));
+
+    const V torsoTurn=mirrorPlane(n,plane.normal);
+    const V upperVector=turn(torsoTurn,sub(initial.elbow,oldPivot));
+    const V foreVector=turn(torsoTurn,sub(initial.wrist,initial.elbow));
+    const V pole=cross(upperVector,foreVector);
+    const V clavicleTurn=segmentRotation(sub(oldPivot,base),sub(pivot,base),pole);
+    const V clavicleGoal=product(clavicleTurn,s.poseQ[clavicle]);
+    s.clavicleTurnDeg=114.59156f*std::acos(std::fmin(1.f,std::fabs(clavicleTurn.w)));
+    const V upperTurn=segmentRotation(upperVector,sub(solved.elbow,pivot),pole);
+    const V foreTurn=segmentRotation(foreVector,sub(solved.wrist,solved.elbow),pole);
+    const V upperGoal=product(upperTurn,product(torsoTurn,s.poseQ[upper]));
+    const V foreGoal=product(foreTurn,product(torsoTurn,s.poseQ[fore]));
+    const V handGoal=product(torsoTurn,s.poseQ[hand]);
+    for(int i=clavicle;i<count;i++){
+        if(!needed[i] || source[i])continue;
+        const V parent=s.poseQ[s.bones[i].parent];
+        auto& q=s.local[i].q;
+        if(i==clavicle || i==upper || i==fore || i==hand){
+            const V goal=i==clavicle?clavicleGoal:i==upper?upperGoal:i==fore?foreGoal:handGoal;
+            q=product(inv(parent),goal);
+            if(!unit(q))return false;
+        }
+        s.poseQ[i]=product(parent,q);
+    }
+    s.wristError=1000*magnitude(sub(point(hand),solved.wrist));
+    s.elbowSolveMm=1000*magnitude(sub(point(fore),solved.elbow));
+    s.shoulderError=1000*magnitude(sub(point(upper),pivot));
+    return true;
 }
 // Restrict only the inward component of the shoulder swing. Preserve
 // elbow flexion, segment lengths, and the grip relative to the wrist.
@@ -460,11 +695,10 @@ inline bool reflectedLocalRotation(V rightRest,V leftRest,V rotation,
     return unit(goal);
 }
 constexpr uint8_t mirrorPosition=1,mirrorScale=2;
-inline bool finiteAxes(V v){return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);}
 inline V reflectedAxes(V v,V from,V to,V normal){
     return turn(inv(to),reflect(turn(from,v),normal));
 }
-inline void mirrorAuxiliaryGeometry(Scratch& s,int a,int b,V ra,V rb,V ar,V br,V normal){
+inline void mirrorGeometry(Scratch& s,int a,int b,V ra,V rb,V normal){
     const Tr& right=s.local[a];
     const Tr& rightRest=s.bones[a].rest;
     const Tr& leftRest=s.bones[b].rest;
@@ -485,7 +719,7 @@ inline void mirrorAuxiliaryGeometry(Scratch& s,int a,int b,V ra,V rb,V ar,V br,V
          std::fabs(rightRest.s.z)>epsilon))return;
     const V stretch{right.s.x/rightRest.s.x,right.s.y/rightRest.s.y,right.s.z/rightRest.s.z,0};
     if(!finiteAxes(stretch))return;
-    const V from=product(rb,br),to=product(ra,ar);
+    const V from=s.restQ[b],to=s.restQ[a];
     // The game stores three scale axes. Take the diagonal of the reflected
     // stretch in the receiving bone's bind frame, where shear can't be stored.
     auto along=[&](V axis){
@@ -540,14 +774,16 @@ inline void mirrorShoulder(Scratch& s,const Map& m,int count,V n,bool currentPos
         }
         if(s.bones[a].parent!=ap || s.bones[b].parent!=bp || a<=ap || b<=bp)continue;
         V ar=s.bones[a].rest.q,br=s.bones[b].rest.q,prev=s.local[b].q;
-        if(!unit(ar)||!unit(br)||!unit(prev))continue;
+        if(!unit(ar)||!unit(br)||(!currentPose && !unit(prev)))continue;
         constexpr V identity{0,0,0,1};
         const V ra=central?identity:s.restQ[ap],rb=central?identity:s.restQ[bp];
         V goal;
         if(!reflectedLocalRotation(ar,br,s.local[a].q,ra,rb,axis,goal))continue;
+        s.restQ[a]=product(ra,ar);
+        s.restQ[b]=product(rb,br);
         const V previousPosition=s.local[b].p;
         if(currentPose){
-            mirrorAuxiliaryGeometry(s,a,b,ra,rb,ar,br,axis);
+            mirrorGeometry(s,a,b,ra,rb,axis);
         }else{
             V shift=sub(s.local[a].p,s.bones[a].rest.p);
             if(!(dot(shift,shift)<.04f))continue;
@@ -560,10 +796,8 @@ inline void mirrorShoulder(Scratch& s,const Map& m,int count,V n,bool currentPos
             const V diff=sub(s.local[b].p,previousPosition);
             s.sideMm[j==19?0:j==20?1:2]=1000*std::sqrt(dot(diff,diff));
         }
-        s.restQ[a]=product(ra,ar);
-        s.restQ[b]=product(rb,br);
         s.plane[b]=axis;
-        if(j<3)s.branchDegrees[j]=angleDegrees(prev,goal);
+        if(j<3 && unit(prev))s.branchDegrees[j]=angleDegrees(prev,goal);
         s.local[b].q=goal;
         s.target[b]=true;
         s.peer[b]=a;
@@ -573,25 +807,30 @@ inline void mirrorShoulder(Scratch& s,const Map& m,int count,V n,bool currentPos
 inline void mirrorDeformation(Scratch& s,const Map& m,int count){
     auto valid=[&](int i){return i>=0 && i<count && s.slot[i]>=0;};
     constexpr V identity{0,0,0,1};
-    // Some mirrored children of the sternum share an origin. Use one
-    // plane for that parent, defined by its most separated paired branches.
-    V chestNormal{};
-    float chestWidth=0;
-    if(valid(m.sternum)){
-        for(auto pair:m.skin){
-            if(!valid(pair.right) || !valid(pair.left))continue;
-            const auto& a=s.bones[pair.right];
-            const auto& b=s.bones[pair.left];
-            if(a.parent!=m.sternum || b.parent!=m.sternum)continue;
-            const V span=sub(a.rest.p,b.rest.p);
-            const float width=dot(span,span);
-            if(width>chestWidth && width<.36f){
-                chestNormal=span;
-                chestWidth=width;
-            }
+    // Siblings attached to a shared bone use one bind plane for that parent.
+    // Some start at the same origin, so use the most separated paired children.
+    struct BindPlane { V normal{}; float widthSquared{}; };
+    BindPlane planes[skinParentCount]{};
+    auto parentSlot=[&](int index){
+        for(int i=0;i<skinParentCount;i++)if(m.skinParent[i].index==index)return i;
+        return -1;
+    };
+    for(auto pair:m.skin){
+        if(!valid(pair.right) || !valid(pair.left))continue;
+        const auto& a=s.bones[pair.right];
+        const auto& b=s.bones[pair.left];
+        if(a.parent!=b.parent || !valid(a.parent))continue;
+        const int j=parentSlot(a.parent);
+        if(j<0)continue;
+        const V span=sub(a.rest.p,b.rest.p);
+        const float width=dot(span,span);
+        if(width>planes[j].widthSquared && width<.36f){
+            planes[j]={span,width};
         }
-        if(chestWidth>.0016f)chestNormal=mul(chestNormal,1/std::sqrt(chestWidth));
     }
+    constexpr float minWidthSquared=1e-6f;
+    for(auto& plane:planes)if(plane.widthSquared>minWidthSquared)
+        plane.normal=mul(plane.normal,1/std::sqrt(plane.widthSquared));
     s.skinPaired=s.skinMirrored=0;
     s.skinDegrees=0;
     for(auto pair:m.skin){
@@ -601,10 +840,11 @@ inline void mirrorDeformation(Scratch& s,const Map& m,int count){
         const int ap=s.bones[a].parent,bp=s.bones[b].parent;
         if(!valid(ap) || !valid(bp) || ap>=a || bp>=b)continue;
         V ra,rb,normal;
-        if(ap==bp && ap==m.sternum){
-            if(!(chestWidth>.0016f))continue;
+        if(ap==bp){
+            const int j=parentSlot(ap);
+            if(j<0 || !(planes[j].widthSquared>minWidthSquared))continue;
             ra=rb=identity;
-            normal=chestNormal;
+            normal=planes[j].normal;
         }else{
             if(!s.target[bp] || s.peer[bp]!=ap)continue;
             ra=s.restQ[ap];
@@ -615,9 +855,9 @@ inline void mirrorDeformation(Scratch& s,const Map& m,int count){
         if(!unit(ar) || !unit(br) || !reflectedLocalRotation(ar,br,s.local[a].q,ra,rb,normal,goal))continue;
         V prev=s.local[b].q;
         if(unit(prev))s.skinDegrees=std::fmax(s.skinDegrees,angleDegrees(prev,goal));
-        mirrorAuxiliaryGeometry(s,a,b,ra,rb,ar,br,normal);
         s.restQ[a]=product(ra,ar);
         s.restQ[b]=product(rb,br);
+        mirrorGeometry(s,a,b,ra,rb,normal);
         s.plane[b]=normal;
         s.local[b].q=goal;
         s.target[b]=true;
@@ -637,14 +877,20 @@ inline V channel(const float* frame,uint16_t id,V fallback){
 }
 // Prepare a private input to the game's own FK pass. A missing channel
 // can point at a shared sentinel. Never change that channel in place.
+enum class MirrorMode { legacy, currentIK, currentDirect };
+
 inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Record* rec,float aim=0,float body=0,int primary=maxBones,
                    Swing* swing=nullptr,double now=0,bool walking=false,bool reverse=false,bool running=false,
-                   LegPhase* legs=nullptr,bool currentPose=false){
+                   LegPhase* legs=nullptr,MirrorMode mode=MirrorMode::legacy){
+    const bool currentPose=mode!=MirrorMode::legacy;
+    const bool useIK=mode==MirrorMode::currentIK;
     if(count<2*pairs || count>maxBones)return 1;
     std::memset(s.target,0,sizeof(s.target));
     std::memset(s.geometry,0,sizeof(s.geometry));
     s.positionsMirrored=s.scalesMirrored=0;
     s.positionChangeMm=s.scaleChange=0;
+    s.elbowBendErrorDeg=0;
+    s.wristReachMm=s.elbowTargetMm=s.elbowSolveMm=s.clavicleTurnDeg=0;
     int source[maxBones]{};
     for(int i=0;i<pairs;i++){
         int a=m.right[i],b=m.left[i];
@@ -660,10 +906,11 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
         if(s.slot[i]<0)continue;
         const auto& r=rec[i];
         auto& l=s.local[i];
-        l.q=channel(src,r.rot,s.bones[i].rest.q);
-        l.p=channel(src,r.pos,s.bones[i].rest.p);
-        l.s=channel(src,r.scale,s.bones[i].rest.s);
-
+        const auto& bind=s.bones[i].rest;
+        const auto readChannel=[&](uint16_t id,V fallback){
+            return mode==MirrorMode::currentDirect && (id&0x8000)?fallback:channel(src,id,fallback);
+        };
+        l={readChannel(r.rot,bind.q),readChannel(r.pos,bind.p),readChannel(r.scale,bind.s)};
     }
     if(legs){
         if(walking && !reverse && aim==0 && body==0)
@@ -706,39 +953,40 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
     }
     s.restQ[common]=s.poseQ[common]={0,0,0,1};
     s.restP[common]={};
+    Tr chest{};
+    if(useIK && !characterFrame(s,common,chest))return 19;
+    s.poseS[common]=useIK?chest.s:V{1,1,1,0};
     for(int i=0;i<count;i++){
         if(!needed[i])continue;
-        auto& b=s.bones[i];
-        if(!unit(b.rest.q) || !unit(s.local[i].q))return 6;
-        s.restQ[i]=product(s.restQ[b.parent],b.rest.q);
-        s.poseQ[i]=product(s.poseQ[b.parent],s.local[i].q);
+        const auto& b=s.bones[i];
+        V bindRotation=b.rest.q;
+        if(!unit(bindRotation))return 6;
+        if((!currentPose || !s.target[i]) && !unit(s.local[i].q))return 6;
+        s.restQ[i]=product(s.restQ[b.parent],bindRotation);
+        if(!currentPose || !s.target[i]){
+            s.poseQ[i]=product(s.poseQ[b.parent],s.local[i].q);
+            s.poseS[i]=perAxis(s.poseS[b.parent],s.local[i].s);
+        }
         s.restP[i]=add(s.restP[b.parent],turn(s.restQ[b.parent],b.rest.p));
     }
     V n=sub(s.restP[m.right[1]],s.restP[m.left[1]]);
     float length=std::sqrt(dot(n,n));
     if(!(length>0.12f && length<0.9f))return 7;
     n=mul(n,1/length);
-    auto wristVector=[&](int i){
-        V p{};
-        while(i!=common){
-            auto parent=s.bones[i].parent;
-            p=add(p,turn(s.poseQ[parent],s.local[i].p));
-            i=parent;
-        }
-        return p;
-    };
+    auto wristVector=[&](int i){return chestPosition(s,common,i,currentPose);};
     V axis=n;
-    s.bodyAxisResolved=resolveBodyNormal(s,common,n,currentPose,axis);
-    s.bodyAngle=std::acos(std::fmin(1.f,std::fabs(dot(n,axis))))*57.29578f;
-    V correction=mirrorPlane(n,axis);
+    V correction{0,0,0,1};
     if(!currentPose){
+        resolveBodyNormal(s,common,n,axis);
+        correction=mirrorPlane(n,axis);
         const V stride=mixRotation({0,0,0,1},correction,body);
         const V barrel=turn(s.poseQ[m.right[3]],barrelAxis());
         correction=mixRotation(stride,aimCorrection(n,barrel,1),aim);
     }
     V original[pairs];
-    for(int j=0;j<pairs;j++)original[j]=s.poseQ[m.right[j]];
-    if(swing && aim==0 && body==0){
+    const bool useSwing=!currentPose && swing && aim==0 && body==0;
+    if(useSwing){
+        for(int j=0;j<pairs;j++)original[j]=s.poseQ[m.right[j]];
         ArmSample sample{now,{original[1],original[2],original[3]}};
         swing->update(sub(wristVector(m.right[2]),wristVector(m.right[1])),n,now,walking,sample,reverse,running);
         // The sample is already chest-relative. Let the parent carry torso motion once.
@@ -746,9 +994,9 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
         V grip=product(sample.q[2],inv(original[3]));
         for(int j=1;j<pairs;j++)
             s.poseQ[m.right[j]]=j<=3?sample.q[j-1]:product(grip,original[j]);
-    }else if(swing)swing->reset();
+    }else if(!currentPose && swing)swing->reset();
     s.limited=false;
-    if(body>0){
+    if(!currentPose && body>0){
         V arm=reflect(sub(wristVector(m.right[3]),wristVector(m.right[1])),n);
         // Fade the boundary out on return to the original idle pose.
         // Keep a wider envelope for sustained aim. Even if both input
@@ -763,24 +1011,26 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
     for(int i=0;i<count;i++){
         if(!needed[i] || source[i])continue;
         const int parent=s.bones[i].parent;
-        belowShoulder[i]=i==m.left[1] || belowShoulder[parent];
+        if(!currentPose)belowShoulder[i]=i==m.left[1] || belowShoulder[parent];
         if(!s.target[i]){
             ++s.unpaired;
             s.poseQ[i]=product(s.poseQ[parent],s.local[i].q);
+            if(currentPose)s.poseS[i]=perAxis(s.poseS[parent],s.local[i].s);
             continue;
         }
         const int a=s.peer[i],ap=s.bones[a].parent;
         s.plane[i]=n;
         V delta=product(s.poseQ[a],inv(s.restQ[a]));
         s.poseQ[i]=product(reflectRotation(delta,n),s.restQ[i]);
-        // Rotate the left chain around the clavicle's existing origin.
-        // For paired children the common rotation cancels out in local space.
-        if(currentPose || (belowShoulder[i] && (aim>0 || body>0)))
+        if(!currentPose && belowShoulder[i] && (aim>0 || body>0))
             s.poseQ[i]=product(correction,s.poseQ[i]);
         auto& l=s.local[i];
         l.q=product(inv(s.poseQ[parent]),s.poseQ[i]);
         if(!unit(l.q))return 8;
-        if(!currentPose){
+        if(currentPose){
+            mirrorGeometry(s,a,i,s.restQ[ap],s.restQ[parent],n);
+            s.poseS[i]=perAxis(s.poseS[parent],l.s);
+        }else{
             V offset=turn(s.restQ[ap],sub(s.local[a].p,s.bones[a].rest.p));
             if(!(dot(offset,offset)<0.04f))return 9;
             V p=add(s.bones[i].rest.p,turn(inv(s.restQ[parent]),reflect(offset,n)));
@@ -788,23 +1038,33 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
             l.s=s.bones[i].rest.s;
         }
     }
-    // Verify the reflected vectors with each arm's own clavicle origin.
-    V rs=wristVector(m.right[1]),ls=wristVector(m.left[1]);
-    V rightOrigin=currentPose?wristVector(m.right[0]):rs;
-    V leftOrigin=currentPose?wristVector(m.left[0]):ls;
-    V shoulderDelta;
-    if(currentPose)
-        shoulderDelta=sub(sub(ls,leftOrigin),reflect(sub(rs,rightOrigin),axis));
-    else
-        shoulderDelta=sub(sub(ls,s.restP[m.left[1]]),reflect(sub(rs,s.restP[m.right[1]]),n));
-    s.shoulderError=std::sqrt(dot(shoulderDelta,shoulderDelta))*1000;
-    V right=sub(wristVector(m.right[3]),rightOrigin);
-    V left=sub(wristVector(m.left[3]),leftOrigin);
-    V error=sub(left,currentPose?reflect(right,axis):turn(correction,reflect(right,n)));
-    s.wristError=std::sqrt(dot(error,error))*1000;
-    for(int j=1;j<pairs;j++)s.poseQ[m.right[j]]=original[j];
+    if(useIK){
+        const ReflectionPlane plane=torsoReflection(s,m,primary<count?primary:count,chest,n);
+        s.torsoFallback=!plane.anatomical;
+        if(!applyLeftArmIK(s,m,common,count,n,plane,needed,source))return 20;
+    }
+    if(currentPose){
+        auto bend=[&](const int* joints){
+            const V elbow=wristVector(joints[2]);
+            const V upper=sub(elbow,wristVector(joints[1]));
+            const V fore=sub(wristVector(joints[3]),elbow);
+            const V normal=cross(upper,fore);
+            return std::atan2(std::sqrt(dot(normal,normal)),dot(upper,fore));
+        };
+        s.elbowBendErrorDeg=57.29578f*std::fabs(bend(m.right)-bend(m.left));
+    }else{
+        const V rs=wristVector(m.right[1]),ls=wristVector(m.left[1]);
+        const V shoulderDelta=sub(sub(ls,s.restP[m.left[1]]),reflect(sub(rs,s.restP[m.right[1]]),n));
+        s.shoulderError=1000*magnitude(shoulderDelta);
+        V right=sub(wristVector(m.right[3]),rs);
+        V left=sub(wristVector(m.left[3]),ls);
+        V error=sub(left,turn(correction,reflect(right,n)));
+        s.wristError=1000*magnitude(error);
+    }
+    if(useSwing)for(int j=1;j<pairs;j++)s.poseQ[m.right[j]]=original[j];
     mirrorShoulder(s,m,primary<count?primary:count,n,currentPose);
     if(currentPose)mirrorDeformation(s,m,primary<count?primary:count);
+    if(mode==MirrorMode::currentDirect)return 0;
     // All posed channels now have distinct aligned storage. Preserve other
     // bones bit-for-bit, including the right arm, by using the original data.
     for(int i=0;i<count;i++){
@@ -831,6 +1091,56 @@ inline int prepare(Scratch& s,const Map& m,int count,const float* src,const Reco
 
 inline int mirrorCurrentPose(Scratch& s,const Map& m,int count,const float* frame,
                              const Record* records,int primary){
-    return prepare(s,m,count,frame,records,0,0,primary,nullptr,0,false,false,false,nullptr,true);
+    return prepare(s,m,count,frame,records,0,0,primary,nullptr,0,false,false,false,nullptr,MirrorMode::currentIK);
+}
+
+inline int mirrorStagePose(Scratch& s,const Map& m,int count,const float* frame,
+                           const Record* records,int primary,size_t frameFloats){
+    if(count<2*pairs || count>maxBones)return 1;
+    const auto valid=[frameFloats](uint16_t id){return (id&0x8000) || fitsChannel(id,frameFloats);};
+    for(int i=0;i<count;i++){
+        if(s.slot[i]<0)continue;
+        const auto& r=records[i];
+        if(!valid(r.rot) || !valid(r.pos) || !valid(r.scale))return 24;
+    }
+    return prepare(s,m,count,frame,records,0,0,primary,nullptr,0,false,false,false,nullptr,MirrorMode::currentDirect);
+}
+
+struct StageWrites { unsigned rotations{},positions{},scales{},skipped{}; };
+
+inline StageWrites writeStagePose(const Scratch& s,int count,float* frame,
+                                  const Record* records,int recordCount,size_t frameFloats){
+    // A channel may be shared across bones or even across transform components.
+    // Count every record that the job could read, including bones outside the left mask.
+    uint8_t readers[nativeFrameFloats/4]{};
+    auto countReader=[&](uint16_t id){
+        if(!fitsChannel(id,frameFloats))return;
+        auto& readersOfChannel=readers[channelOffset(id)/4];
+        if(readersOfChannel<2)++readersOfChannel;
+    };
+    for(int i=0;i<recordCount;i++){
+        const auto& r=records[i];
+        countReader(r.rot);
+        countReader(r.pos);
+        countReader(r.scale);
+    }
+    StageWrites result;
+    auto write=[&](uint16_t id,const V& value,unsigned& done){
+        if((id&0x8000) || !fitsChannel(id,frameFloats) || readers[channelOffset(id)/4]!=1){
+            ++result.skipped;
+            return;
+        }
+        std::memcpy(frame+channelOffset(id),&value,sizeof value);
+        ++done;
+    };
+    for(int i=0;i<count;i++){
+        if(!s.target[i])continue;
+        const auto& r=records[i];
+        const auto& pose=s.local[i];
+        write(r.rot,pose.q,result.rotations);
+        if(s.geometry[i]&mirrorPosition)write(r.pos,pose.p,result.positions);
+        if(s.geometry[i]&mirrorScale)write(r.scale,pose.s,result.scales);
+    }
+    return result;
 }
 }
