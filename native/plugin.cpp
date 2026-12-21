@@ -382,11 +382,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     const uint8_t resolverStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x86,0x8f,0x1c,0xfb};
     const uint8_t skeletonStart[]={0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce,0xe8,0x43,0,0,0};
     const uint8_t enqueueStart[]={0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x20};
-    const uint8_t frameKeyStart[]={0x49,0xB8,0xB1,0xFB,0x6F,0xD0,0xC4,0x95,0x1E,0x65,0x49,0x01,0xC8};
+    const uint8_t frameKeyStart[]={0x49,0xB8,0xB1,0xBF,0x6F,0xD0,0xC4,0x95,0x1E,0x65,0x49,0x01,0xC8};
     if(std::memcmp(base+0x526e340,resolverStart,sizeof resolverStart) ||
        std::memcmp(base+0x4e258a0,skeletonStart,sizeof skeletonStart) ||
-       std::memcmp(base+0x48aa630,enqueueStart,sizeof enqueueStart) ||
-       std::memcmp(base+0x4e2ac50,frameKeyStart,sizeof frameKeyStart))return VISE_ERR_NOT_SUPPORTED;
+       std::memcmp(base+0x48aa630,enqueueStart,sizeof enqueueStart)){
+        host.log(VISE_LOG_WARN,"[DTpose] skeleton layout signature mismatch");
+        return VISE_ERR_NOT_SUPPORTED;
+    }
+    if(std::memcmp(base+0x4e2ac50,frameKeyStart,sizeof frameKeyStart)){
+        host.log(VISE_LOG_WARN,"[DTpose] frame-binding signature mismatch");
+        return VISE_ERR_NOT_SUPPORTED;
+    }
     image=base;
     resolve=reinterpret_cast<Resolve*>(img.base_address+0x526e340);
     skeleton=reinterpret_cast<Skeleton*>(img.base_address+0x4e258a0);
@@ -399,10 +405,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(result==VISE_OK)result=host.register_hook(0x48ab040,&fastPose,&fastOriginal,&hooks[1],jobStart);
     if(result==VISE_OK)result=host.register_hook(0x435ec20,&expression,&expressionOriginal,&hooks[2],expressionStart);
     if(result==VISE_OK)result=host.register_hook(0x48b0590,&cloth,&clothOriginal,&hooks[3],jobStart);
-    if(result==VISE_OK)result=host.register_hook(0x180ee80,&socketOccupied,&socketOriginal,&hooks[4],socketStart);
     if(result!=VISE_OK){
         for(auto handle:hooks)if(handle.id)host.unregister_hook(handle);
         return result;
+    }
+    // The left socket experiment is independent of the established pose path.
+    const auto socketStatus=host.register_hook(0x180ee80,&socketOccupied,&socketOriginal,&hooks[4],socketStart);
+    if(socketStatus!=VISE_OK){
+        char line[112];
+        std::snprintf(line,sizeof line,"[DThand] left socket hook unavailable (%d)",int(socketStatus));
+        host.log(VISE_LOG_WARN,line);
+    }else{
+        host.log(VISE_LOG_INFO,"[DThand] left socket hook ready");
     }
     if(auto st=host.subscribe_event("double_trouble:es9",&event,nullptr,&listener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
