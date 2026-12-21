@@ -1,6 +1,6 @@
 # Double Trouble
 
-Mod experimental para o modo história de GTA VI 1.0.2.1 no Windows, com [Vodka](https://github.com/skuza-oss/vodka), [VISE 0.6.2](https://github.com/letilav0/VISE/releases/tag/v0.6.2) e [ViceRPF 0.3.4](https://github.com/0x000NULL/vicerpf).
+Mod experimental para o modo história de GTA VI 1.0.2.1 no Windows. A configuração testada usa Vodka, VISE 0.9.0 e ViceRPF 0.3.4. [Vodka](https://github.com/skuza-oss/vodka) · [VISE](https://github.com/letilav0/VISE/releases/tag/v0.9.0) · [ViceRPF](https://github.com/0x000NULL/vicerpf).
 
 O script **0.6.0-dev** usa o catálogo 0.5.9. O item do mod fica na mão dominante e a ES9 parceira acompanha a mão livre.
 
@@ -9,7 +9,7 @@ O script **0.6.0-dev** usa o catálogo 0.5.9. O item do mod fica na mão dominan
 | Dual Wield - Curtas | Girardi ES9 | 2 e 3 |
 | Dual Wield - Longas | Girardi Super400 | 9 e 10 |
 
-O teste principal é com a ES9. Já foi possível ver as duas pistolas juntas. O complemento experimental espelha a pose da direita para a esquerda em 19 pares do braço e da mão e até 24 pares auxiliares do ombro e das costas durante o Dual Wield de curtas com a ES9. O script suspende o espelhamento ao detectar a mão ocupada ou a troca de lado. A segunda arma não dispara de forma independente. Há falhas conhecidas de visibilidade, seleção e ícone. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
+Na dupla de ES9, o complemento espelha a pose da direita para a esquerda em 19 pares do braço e da mão, 24 pares do ombro e das costas e até 73 pares auxiliares de deformação, conforme o esqueleto. O script suspende a pose ao detectar a mão ocupada ou a troca de lado. A segunda arma não dispara de forma independente. Há falhas conhecidas de visibilidade, seleção e ícone. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
 
 **Faça backup dos saves antes de instalar.** A inclusão é manual. Depois de escolher **Adicionar opções ao armeiro** no menu **F3**, o próximo salvamento da história pode registrar o desbloqueio pelo VISE. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
 
@@ -72,7 +72,7 @@ Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime-
 O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, use novamente a opção de inclusão do menu **F3**. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
 Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
 
-A dupla de ES9 usa a pose direita de cada avaliação. O complemento C++ segue a ordem do VI Emotes e aplica a reflexão aos canais exclusivos da esquerda na avaliação normal, na avaliação rápida, após a árvore de animação e antes e depois da simulação de roupa. O log `DTpasses` mostra quais etapas receberam a pose. Use o menu **F3** para comparar com o espelhamento desligado, exibir o esqueleto e os dedos, medir os braços em centímetros ou gravar 12 segundos de diagnóstico. Consulte os [testes do espelhamento em cada etapa](docs/TESTES.md#espelhamento-nas-etapas-de-pose-e-roupa).
+O espelhamento direto é o método de animação da dupla de ES9. O complemento C++ usa a pose direita da avaliação atual e reflete os canais exclusivos da esquerda na avaliação normal, na avaliação rápida, após a árvore de animação e antes e depois da simulação de roupa. O log `DTpasses` mostra quais etapas receberam a pose. Use o menu **F3** para comparar com o espelhamento desligado, exibir o esqueleto e os dedos, medir os braços em centímetros ou gravar 12 segundos de diagnóstico. [Testes do espelhamento em cada etapa](docs/TESTES.md#espelhamento-nas-etapas-de-pose-e-roupa).
 
 ### Iniciar diretamente pelo executável
 
@@ -84,4 +84,4 @@ Com o jogo fechado e a variável `VODKA_DIR` configurada, use `./double-trouble.
 
 ## Licença
 
-[GPL-3.0-or-later](LICENSE). O VISE e os trechos de integração de pose adaptados do VI Emotes têm licença MIT. [VISE](LICENSE-VISE.txt) · [VI Emotes](LICENSE-VI-Emotes.txt).
+[GPL-3.0-or-later](LICENSE). O SDK do VISE tem [licença MIT](LICENSE-VISE.txt).

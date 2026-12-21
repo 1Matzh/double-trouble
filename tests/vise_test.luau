@@ -22,6 +22,7 @@ local aiming,mode=false,nil
 local reloading,firing=false,false
 local speed=0
 local itemInteraction=false
+local partnerLinked=true
 local crouch=0
 local ambiguous=false
 local jointTags={
@@ -182,7 +183,7 @@ local vise={
                 else left+=1 end
                 return
             end
-            if name=="ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY" then return a==original end
+            if name=="ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY" then return a==original and partnerLinked end
             if name=="WEAPON::_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY" then assert(a==player and b~=0) return end
             if name=="PLAYER::PLAYER_PED_ID" then return player end
             if name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED" then return inv end
@@ -425,6 +426,14 @@ assert(not hot().hand and mode==false and carry==0)
 advance(2)
 assert(not hot().hand and mode==false)
 itemInteraction=false
+advance(1)
+assert(hot().hand.source=="right" and mode==true)
+-- A detached partner must never keep the native left-hand reservation active.
+partnerLinked=false
+local beforeDetached=pulses
+tick(1/60)
+assert(not hot().hand and mode==false and pulses==beforeDetached)
+partnerLinked=true
 advance(1)
 assert(hot().hand.source=="right" and mode==true)
 local beforeSwitch=#grips

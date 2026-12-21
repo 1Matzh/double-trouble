@@ -1,5 +1,7 @@
 # Registro de testes
 
+O projeto usa o espelhamento direto da ES9. As versões e os diagnósticos experimentais abaixo registram os resultados da época.
+
 ## 0.5.9-dev · 16 e 17 de dezembro de 2026
 
 Modo história de GTA VI 1.0.2.1, Vodka no Windows, VISE 0.6.2 e ViceRPF 0.3.4. Os resultados combinam observações em tela e o log final da sessão. Os contadores abaixo representam eventos do script. Um encaixe registrado não comprova que o objeto foi desenhado.
@@ -253,22 +255,11 @@ O teste usa uma tarefa secundária PLAY_ENTITY_SCRIPTED_ANIM com a máscara bone
 
 A fase inicial é estimada pelos pés na entrada de cada ciclo. Os períodos de 0,88 s e 0,48 s vêm da partida de referência. Não há seleção de quadros da passada anterior. A tarefa ainda pode perder sincronia com a passada do jogo se o ritmo variar. O teste não constitui uma alteração do grafo MoVE.
 
-#### Geração local
-
-Com o jogo fechado, executar a partir da raiz com Python 3.12, MSVC x64 e Cargo com anyhow em cache.
-
-- Preparar em .dev/clipstudy os arquivos walk.bin e run.bin com o conteúdo descomprimido dos dicionários 55053540bab13d07 e 3c8404ac82ad4243 de anim.rpf 1.0.2.1. Os clipes move são da família female_generic, normal, standing, armed, shortarm, 1h, stance_neutral. Usar o esqueleto feminino de 596 ossos em .dev/shoulder-rig.bin.
-- O leitor usa anim_sixng.rs de Rage Tools VI em .dev/rage/rage-tools-vi-main/crates/rage-formats/src. Colocar zcd_write.py e zcd_inspect.py do [VISE](https://github.com/letilav0/VISE/tree/0674cd579013902af0fc9668b1a75a1f4f7d2f48/scripts/stream-anim) em .dev/vise-anim.
-- Rodar `python tools/build_clips.py`. O gerador corrige o fim da tabela de índices na cópia de trabalho do exportador e verifica as rotações com o leitor independente. O resultado local fica em runtime-vodka/dt-stream/addon/double_trouble_es9.zcd. Os arquivos extraídos e derivados ficam fora do Git.
-- No VISE 0.6.2, usar o plugin vise-vfs.asi e apontar stream_dir para o caminho absoluto de runtime-vodka/dt-stream na seção [vfs] de vise-vfs.ini. Nesta instalação mods_dir aponta para runtime-vodka/dt-mount vazio, enable_stream_overrides está ativo e allow_rpf_overrides está desativado. Preservar o ViceRPF para o catálogo.
-
 A ida e volta das 19 trilhas de rotação por clipe apresentou erro máximo de 0,00084° na caminhada e 0,00234° na corrida. Isso mede a codificação. Avaliar visualmente a emenda do ciclo, o balanço dos braços, as transições e a volta à ES9 comum. Conferir registered_addon, ZCD requested, ZCD start e a progressão de phase em vise.log.
 
 ### Tarefa secundária e redes MoVE v19
 
 Na revisão de 18/12/2026, o campo anim_flags em 0x38 passou a 0x21 (loop e secondary) e secondary_flags em 0x40 voltou a zero. Os testes inspecionam o buffer enviado para caminhada e corrida, incluindo a máscara esquerda e os campos de IK. A instalação identifica a revisão por `ZCD secondary=0x21`. Para isolar a diferença, o dicionário e o controle de repouso e mira permaneceram iguais. Falta verificar a empunhadura direita e as transições na partida.
-
-Para reproduzir a inspeção local, guardar mrf_inspect.py da mesma revisão do VISE em .dev/vise-anim e gerar .dev/anim060.jsonl com `vicerpf ls -r --json E:/GTA6.Xbox.v1.0.2.1/anim.rpf` em UTF-8. Gerar .dev/animdicts.tsv com uma linha por dicionário, caminho e nome separados por tabulação, ou omitir para pesquisar só os nomes básicos. Executar `python tools/inspect_move.py E:/GTA6.Xbox.v1.0.2.1/anim.rpf`. O relatório em .dev/move-report.json contém apenas metadados.
 
 Os 324 arquivos passaram na leitura estrutural e o hash do cabeçalho coincidiu com o índice em todos. Quatro redes contêm walk e run. Em 3E0EE3FA, 7F711964 e CF1B5CE4 aparecem também speed, direction e rate. Em A61C4C0F há registros de tipo aparente 11 com o mesmo identificador 30418304 na tabela de sinais e nas cinco estruturas abaixo.
 
@@ -296,8 +287,6 @@ A confirmação visual da terceira rodada corresponde ao espelhamento instantân
 
 Versão experimental posterior aos testes da tabela anterior. O script solicita exclusivamente double_trouble_es9_pair.zcd e aplica botharms_nospine_filter. No filtro local, as 38 rotações dos dois braços têm peso 1. A coluna não participa. O script não envia eventos de espelhamento nem recorre à seleção de quadros. A conversão da esquerda acontece durante a geração do arquivo. O controlador de estados continua em Luau, sem substituir redes MoVE do jogo.
 
-Para gerar a versão atual, seguir as dependências da seção de geração local acima e acrescentar em .dev/clipstudy os arquivos descomprimidos idle.bin (1c2bbc2e9c630dae) e aim.bin (63d79c1fee85b42b). Executar `python tools/build_clips.py` para validar e gravar em .dev/clipstudy/verified. Com o jogo fechado, a opção `--install` copia o dicionário validado para runtime-vodka/dt-stream/addon. O nome antigo double_trouble_es9.zcd refere-se ao experimento anterior.
-
 O ciclo de caminhada contém três passadas completas. A corrida usa um ciclo de 16 intervalos e a esquerda começa oito amostras à frente. Em repouso, os dois braços usam o mesmo instante. A mira mantém o último instante do clipe aim_0 da entrada de mira com uma mão. Ainda é preciso testar a orientação vertical, a reação ao disparo, os acessórios e as transições. A corrida rápida compartilha o ciclo de corrida. Agachamento e recarga não têm clipes próprios nessa versão.
 
 Conferir no vise.log a assinatura `paired ZCD flags=0x21/1`, seguida de ZCD start idle, walk, run e aim e dos indicadores playing. O sinal 0x40 volta a 1 para preservar a locomoção observada no teste 0x21/1. Agora o próprio clipe fornece a empunhadura direita. Se duas tentativas de movimento terminarem em repouso antes de 0,25 s dentro de um segundo, o script suspende a tarefa até o próximo saque, sem habilitar o espelhamento.
@@ -312,7 +301,7 @@ Os hashes identificam a interação observada. A consulta ainda não atribui a p
 
 A rodada seguinte com double_trouble_es9_pair.zcd e máscara esquerda confirmou o encaixe da cópia. O usuário ainda observou perda de pose da mão direita durante a caminhada. O log confirmou avanço dos clipes de repouso e caminhada sem suspender a tarefa. Essa configuração não passou no critério de preservar a empunhadura nativa.
 
-O gerador agora produz double_trouble_es9_left.zcd. A validação independente exige exatamente os 19 ossos da esquerda em cada um dos quatro clipes e compara as rotações com o arquivo de geração. O erro máximo medido foi 0,00257°. O VFS 0.9.0 pode registrar o dicionário de nome novo pelo comando de Rescan no menu de extensões. A versão separa a influência dos canais da direita do efeito causado pela tarefa de animação sobre os estados nativos. A verificação visual da mão direita continua necessária.
+O teste seguinte usou o dicionário double_trouble_es9_left.zcd. A validação independente exige exatamente os 19 ossos da esquerda em cada um dos quatro clipes e compara as rotações com o arquivo de geração. O erro máximo medido foi 0,00257°. O VFS 0.9.0 pode registrar o dicionário de nome novo pelo comando de Rescan no menu de extensões. A versão separa a influência dos canais da direita do efeito causado pela tarefa de animação sobre os estados nativos. A verificação visual da mão direita continua necessária.
 
 O Rescan registrou o arquivo com o jogo aberto, e o script recarregado confirmou walk e idle em reprodução. O braço esquerdo entrou em uma pose próxima de T. O pulso ficou a cerca de 62 cm lateralmente em repouso, contra 26 cm na rodada com o arquivo de 38 trilhas e a mesma máscara. As rotações decodificadas da esquerda eram iguais entre os dois arquivos dentro de 0,000004°. A diferença observada aparece durante a reprodução ou a composição da tarefa. Ainda não foi possível identificar qual. A animação de curtas foi pausada na sessão aberta. O log confirmou a liberação do clipe e nenhum novo início mesmo com Dual Wield – Curtas selecionado.
 
@@ -484,6 +473,20 @@ Os testes locais passaram em 120 poses do esqueleto de 596 ossos, com os 116 par
 
 ### Espelhamento nas etapas de pose e roupa
 
-O complemento C++ segue a ordem do VI Emotes. Aplica a pose antes da avaliação normal e rápida, depois da árvore de animação e antes e depois da simulação de roupa. Cada etapa lê a direita no próprio buffer e reflete as transformações do braço e dos auxiliares correspondentes nas bases do esqueleto. Durante o teste com a dupla de ES9, a rotina usa reflexão direta e mantém os canais da direita e do tronco. Canal ausente ou compartilhado fica com o valor do jogo. [Código do VI Emotes](https://github.com/skicarver522/VI-Emotes/blob/main/poseplug/src/plugin.cpp#L2499-L2615).
+O complemento C++ aplica a pose antes da avaliação normal e rápida, depois da árvore de animação e antes e depois da simulação de roupa. Cada etapa lê a direita no próprio buffer e reflete as transformações do braço e dos auxiliares correspondentes nas bases do esqueleto. A reflexão direta mantém os canais da direita e do tronco. Canal ausente ou compartilhado fica com o valor do jogo.
 
 O `DTpasses` registra as aplicações por etapa, os canais ignorados e os buffers rejeitados. A avaliação rápida só aparece quando o motor escolhe esse caminho. No teste em jogo, compare a região entre a clavícula e o cotovelo ao agachar e ao esconder a ES9 atrás do corpo.
+
+### Comparação com o filtro do CopHolster
+
+O teste em jogo confirmou 115 rotações por avaliação normal, 23 por passagem da árvore de animação e aplicações antes e depois da simulação de roupa. O motor não usou a avaliação rápida nessa sessão. O jogador ainda observou movimento extra no braço esquerdo.
+
+O CopHolster 0.7.5 usa `rightarm_nospine_filter` e os campos de tarefa `0x31/1` para manter a mão no coldre enquanto o personagem caminha. O teste na ES9 usou a mesma configuração com `leftarm_nospine_filter` e o clipe `idle` de um dicionário com 19 trilhas da esquerda. O clipe completou ciclos com a personagem em movimento e o espelhamento suspenso. [CopHolster 0.7.5](https://github.com/dutchxarms/GTA6-Copholster/releases/tag/gtaholster).
+
+O jogador observou que a esquerda ficou presa a uma pose e que a empunhadura direita perdeu a pose correta. A tarefa foi encerrada e o script anterior foi recarregado na sessão. O `DTpasses` confirmou a volta do espelhamento direto. Os movimentos extras ficaram para revisões individuais.
+
+### Reserva da mão esquerda para a ES9
+
+A partida registrou a segunda ES9 espelhada com a consulta de encaixe esquerdo vazia. Durante a coleta da bolsa, a contagem nativa passou de zero para um antes que o modelo aparecesse à esquerda. O mod liberou a segunda ES9 e a arma direita continuou equipada. A tarefa de interação usada pela maçã ficou inativa durante essa coleta.
+
+O complemento sinaliza a reserva na consulta booleana do encaixe esquerdo enquanto a dupla de ES9 está selecionada e a segunda pistola continua anexada. Uma bolsa ou outro objeto real tem prioridade. A reserva expira quando o sinal cessa e não adiciona objetos ao sistema de carga nem ao save. O `DThand` conta as consultas ao encaixe e quantas receberam a reserva do mod. Falta verificar se as rotinas de mira, recarga e porte de arma usam essa consulta.

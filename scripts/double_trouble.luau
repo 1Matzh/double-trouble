@@ -322,6 +322,10 @@ local function updateMirror(hand,seconds)
         or vise.native.call("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS","h->u32",ped)>0
         or entityAt(ped,hand.drawn)~=hand.weapon or entityAt(ped,hand.point)~=hand.handle
         or exists(entityAt(ped,1-hand.drawn)) then return false end
+    if not vise.native.call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",hand.handle,ped) then
+        log("ES9 hand reservation released: partner detached")
+        return false
+    end
     local side,reason=dominantSide(ped,hand.weapon,hand.handle,hand.source)
     if side~="right" or hand.target~="left" or side~=hand.source then
         log("mirror paused "..reason)

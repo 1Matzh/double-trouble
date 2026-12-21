@@ -1,12 +1,12 @@
 #define NOMINMAX
 #include <windows.h>
 #include <vise.hpp>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <iterator>
 #include <mutex>
 #include "pose.hpp"
-#include "item_probe.hpp"
 
 namespace {
 using namespace dt;
@@ -14,6 +14,8 @@ using Pass = uintptr_t(void*,float*,const Record*,uintptr_t);
 using Job = uint8_t(void*);
 using Resolve = void*(vise::NativeHandle*);
 using Skeleton = void*(void*);
+using FrameKey = uint64_t(uint64_t,uint64_t);
+using SocketOccupied = uint8_t(uint32_t,uint32_t);
 vise::Host host{nullptr};
 enum class Stage { pose, fast, expression, clothBefore, clothAfter, count };
 struct StageStats {
@@ -27,17 +29,21 @@ struct PoseFrame {
     int recordCount{};
     size_t frameFloats=nativeFrameFloats;
 };
-vise_handle_t hooks[4]{},listener{},heartbeat{};
+vise_handle_t hooks[5]{},listener{},heartbeat{};
 Pass* original;
 Job *fastOriginal,*expressionOriginal,*clothOriginal;
+SocketOccupied* socketOriginal;
 Resolve* resolve;
 Skeleton* skeleton;
+FrameKey* frameKey;
 const uint8_t* image;
 Scratch work;
 Map mapping;
 std::mutex poseMutex;
 std::atomic<void*> target{};
 std::atomic<ULONGLONG> deadline{};
+std::atomic<uint32_t> activePedId{};
+std::atomic<unsigned> socketQueries{},socketReserved{};
 std::atomic<unsigned> helpers{},unpaired{};
 std::atomic<unsigned> skinPaired{},skinMirrored{},branchMask{},failure{};
 vise::NativeHandle lastPed{};
@@ -55,54 +61,56 @@ bool readable(const void* p){
     return address>=0x10000u && address<0x0000800000000000ull;
 }
 
-// Job layouts and descriptor-key validation adapted from VI Emotes (MIT).
-// https://github.com/skicarver522/VI-Emotes/blob/main/poseplug/src/plugin.cpp
-// See LICENSE-VI-Emotes.txt.
-uint64_t descriptorKey(uint64_t frameKey,uint64_t skeletonKey){
-    constexpr uint64_t multiplier=0x9DDFEA08EB382D69ull;
-    const auto first=((frameKey+0x651E95C4D06FBFB1ull)^skeletonKey)*multiplier;
-    const auto second=((first>>47)^skeletonKey^first)*multiplier;
-    return ((second>>47)^second)*multiplier;
+void* ownerSkeleton(const void* owner){
+    if(!readable(owner))return nullptr;
+    const auto components=read<const void*>(owner,0x98);
+    if(!readable(components))return nullptr;
+    const auto skeletonType=read<uint8_t>(image,0x0ab7f600);
+    const auto index=read<uint8_t>(components,0xc0+skeletonType);
+    if(index==0xff)return nullptr;
+    const auto component=read<const void*>(components,0x10+sizeof(void*)*index);
+    return readable(component)?read<void*>(component,0x60):nullptr;
 }
 
-bool readJobFrame(const void* job,Stage stage,PoseFrame& frame){
+bool bindChannels(PoseFrame& frame,const void* table,const void* layout,size_t bytes){
+    if(bytes<sizeof(V) || bytes>0x100000 || !readable(table))return false;
+    // Ask the same game function that validates the table in the native
+    // binding path at 0x04E2ABB0. Reject a table from another outfit or LOD.
+    if(read<uint64_t>(table,0)!=frameKey(read<uint64_t>(layout,0x28),read<uint64_t>(frame.state,0x1b8)))
+        return false;
+    const auto tableBytes=read<uint32_t>(table,0x18);
+    if(tableBytes%sizeof(Record) || tableBytes/sizeof(Record)>maxBones)return false;
+    frame.records=reinterpret_cast<const Record*>(static_cast<const uint8_t*>(table)+0x20);
+    frame.recordCount=int(tableBytes/sizeof(Record));
+    frame.frameFloats=std::min(nativeFrameFloats,bytes/sizeof(float));
+    return frame.recordCount>0;
+}
+
+bool decodeJob(const void* job,Stage stage,PoseFrame& frame){
     __try {
         if(!readable(job))return false;
         const auto active=target.load();
         if(!active)return false;
-        frame.channels=read<float*>(job,0x28);
+        const auto channels=read<float*>(job,0x28);
         if(stage==Stage::fast){
+            // The fast job takes the skeleton and records directly.
             frame.state=read<void*>(job,0x30);
             if(frame.state!=active)return false;
             frame.records=read<const Record*>(job,0x38);
             frame.recordCount=read<int>(frame.state,0x1d4);
         }else{
-            const bool cloth=stage==Stage::clothBefore || stage==Stage::clothAfter;
-            const auto owner=read<const uint8_t*>(job,cloth?0x38:0x30);
-            if(!readable(owner))return false;
-            const auto components=read<const uint8_t*>(owner,0x98);
-            if(!readable(components))return false;
-            const auto componentIndex=read<uint8_t>(image,0x0ab7f600);
-            const auto slot=read<uint8_t>(components,0xc0+componentIndex);
-            if(slot==0xff)return false;
-            const auto component=read<const uint8_t*>(components,0x10+size_t(slot)*8);
-            if(!readable(component))return false;
-            frame.state=read<void*>(component,0x60);
+            // 0x048B05CC receives an explicit layout. At 0x0435EC6D
+            // the motion tree instead gets its embedded layout at owner+8.
+            const bool expression=stage==Stage::expression;
+            const auto owner=read<const uint8_t*>(job,expression?0x30:0x38);
+            frame.state=ownerSkeleton(owner);
             if(frame.state!=active)return false;
-
-            const auto descriptor=cloth?read<const uint8_t*>(job,0x30):owner+8;
-            const auto holder=read<const uint8_t*>(owner,0x88);
-            if(!readable(descriptor) || !readable(holder))return false;
-            const auto bytes=cloth?read<uint32_t>(descriptor,0x34):read<uint16_t>(descriptor,0x34);
-            if(bytes<sizeof(V) || bytes>0x100000)return false;
-            frame.frameFloats=(std::min)(nativeFrameFloats,size_t(bytes)/sizeof(float));
-            const auto key=descriptorKey(read<uint64_t>(descriptor,0x28),read<uint64_t>(frame.state,0x1b8));
-            if(read<uint64_t>(holder,0)!=key)return false;
-            const auto recordBytes=read<uint32_t>(holder,0x18);
-            if(recordBytes%sizeof(Record) || recordBytes/sizeof(Record)>maxBones)return false;
-            frame.recordCount=int(recordBytes/sizeof(Record));
-            frame.records=reinterpret_cast<const Record*>(holder+0x20);
+            const auto layout=expression?owner+8:read<const uint8_t*>(job,0x30);
+            if(!readable(layout))return false;
+            const size_t bytes=expression?read<uint16_t>(layout,0x34):read<uint32_t>(layout,0x34);
+            if(!bindChannels(frame,read<const void*>(owner,0x88),layout,bytes))return false;
         }
+        frame.channels=channels;
         return frame.recordCount>0 && frame.recordCount<=maxBones && readable(frame.records) &&
                readable(frame.channels) && reinterpret_cast<uintptr_t>(frame.channels)%16==0;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -149,10 +157,7 @@ void findShoulder(vise::NativeHandle ped,Map& out){
         int l=indexOf(ped,name);
         out.branch[j]={r,l};
     }
-    for(int j=0;j<3;j++){
-        out.rib[j]=indexOf(ped,ribs[j]);
-        out.anchor[j]=indexOf(ped,anchors[j]);
-    }
+    for(int j=0;j<3;j++)out.anchor[j]=indexOf(ped,anchors[j]);
     for(int j=0;j<deformationCount;j++){
         char name[64];
         std::snprintf(name,sizeof name,deformation[j],'r');
@@ -238,11 +243,10 @@ void applyStage(const PoseFrame& frame,Stage stage,bool valid){
 void applyJob(void* job,Stage stage){
     if(!target.load() || GetTickCount64()>=deadline.load())return;
     PoseFrame frame;
-    const bool valid=readJobFrame(job,stage,frame);
+    const bool valid=decodeJob(job,stage,frame);
     applyStage(frame,stage,valid);
 }
 uintptr_t pose(void* state,float* frame,const Record* records,uintptr_t defaults){
-    item_probe::capture(state,frame,records);
     const bool valid=readable(frame) && readable(records) && reinterpret_cast<uintptr_t>(frame)%16==0;
     applyStage({state,frame,records},Stage::pose,valid);
     return original(state,frame,records,defaults);
@@ -264,10 +268,25 @@ uint8_t cloth(void* job){
     applyJob(job,Stage::clothAfter);
     return result;
 }
-void* resolveState(vise::NativeHandle id){
+uint8_t socketOccupied(uint32_t entityId,uint32_t socket){
+    const uint8_t occupied=socketOriginal(entityId,socket);
+    constexpr uint32_t leftHandSocket=0xC9843C43;
+    if(socket!=leftHandSocket || !entityId || entityId!=activePedId.load() ||
+       GetTickCount64()>=deadline.load())return occupied;
+    ++socketQueries;
+    // Report a temporary reservation without publishing a carriable handle.
+    // The game's real occupant always takes precedence.
+    if(occupied)return occupied;
+    ++socketReserved;
+    return 1;
+}
+
+void* resolveState(vise::NativeHandle id,uint32_t& entityId){
     __try {
         void* p=resolve(&id);
-        return p?skeleton(p):nullptr;
+        if(!p)return nullptr;
+        entityId=read<uint32_t>(p,0x9c);
+        return skeleton(p);
     }__except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
@@ -284,7 +303,8 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     c.reset();
     c.push_handle(id);
     if(host.invoke_native(0xA8FED2547BDA3A0Full,c)!=VISE_OK || c.return_u32()!=0x893068AE){deadline=0;failure=23;return;}
-    void* state=resolveState(id);
+    uint32_t entityId=0;
+    void* state=resolveState(id,entityId);
     if(!state){deadline=0;failure=19;return;}
     if(state!=lastState || id!=lastPed || !enabled){
         deadline=0;
@@ -301,16 +321,17 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         enabled=true;
         host.log(VISE_LOG_INFO,"[DTpose] ES9 right -> left, mapped 19 pairs");
     }
+    activePedId=entityId;
     deadline=GetTickCount64()+200;
 }
 void VISE_CALL tick(void*,double dt){
-    item_probe::tick(host,dt,resolve,skeleton,&indexOf);
     static double elapsed=0;
     elapsed+=dt;
     if(elapsed<1)return;
     elapsed=0;
     if(enabled && GetTickCount64()>=deadline.load()){
         target=nullptr;
+        activePedId=0;
         enabled=false;
         host.log(VISE_LOG_INFO,"[DTpose] native animation restored");
     }
@@ -332,6 +353,12 @@ void VISE_CALL tick(void*,double dt){
         host.log(VISE_LOG_INFO,line);
     }
     const auto error=failure.load();
+    const auto queries=socketQueries.exchange(0);
+    const auto reserved=socketReserved.exchange(0);
+    if(queries || sampled){
+        std::snprintf(line,sizeof line,"[DThand] leftSocketQueries=%u modReservation=%u",queries,reserved);
+        host.log(VISE_LOG_INFO,line);
+    }
     if(sampled || (error && error!=17)){
         std::snprintf(line,sizeof line,"[DTskin] mode=live_stages mirrored=%u paired=%u branches=%04X armHelpers=%u unpaired=%u lastError=%u",
                       skinMirrored.load(),skinPaired.load(),branchMask.load(),helpers.load(),unpaired.load(),error);
@@ -355,34 +382,35 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     const uint8_t resolverStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x86,0x8f,0x1c,0xfb};
     const uint8_t skeletonStart[]={0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce,0xe8,0x43,0,0,0};
     const uint8_t enqueueStart[]={0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x20};
+    const uint8_t frameKeyStart[]={0x49,0xB8,0xB1,0xFB,0x6F,0xD0,0xC4,0x95,0x1E,0x65,0x49,0x01,0xC8};
     if(std::memcmp(base+0x526e340,resolverStart,sizeof resolverStart) ||
        std::memcmp(base+0x4e258a0,skeletonStart,sizeof skeletonStart) ||
-       std::memcmp(base+0x48aa630,enqueueStart,sizeof enqueueStart))return VISE_ERR_NOT_SUPPORTED;
+       std::memcmp(base+0x48aa630,enqueueStart,sizeof enqueueStart) ||
+       std::memcmp(base+0x4e2ac50,frameKeyStart,sizeof frameKeyStart))return VISE_ERR_NOT_SUPPORTED;
     image=base;
     resolve=reinterpret_cast<Resolve*>(img.base_address+0x526e340);
     skeleton=reinterpret_cast<Skeleton*>(img.base_address+0x4e258a0);
+    frameKey=reinterpret_cast<FrameKey*>(img.base_address+0x4e2ac50);
     const uint8_t poseStart[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x28};
     const uint8_t jobStart[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53};
     const uint8_t expressionStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec};
+    const uint8_t socketStart[]={0x56,0x48,0x83,0xEC,0x20,0x89,0xD6};
     auto result=host.register_hook(0x4da5740,&pose,&original,&hooks[0],poseStart);
     if(result==VISE_OK)result=host.register_hook(0x48ab040,&fastPose,&fastOriginal,&hooks[1],jobStart);
     if(result==VISE_OK)result=host.register_hook(0x435ec20,&expression,&expressionOriginal,&hooks[2],expressionStart);
     if(result==VISE_OK)result=host.register_hook(0x48b0590,&cloth,&clothOriginal,&hooks[3],jobStart);
+    if(result==VISE_OK)result=host.register_hook(0x180ee80,&socketOccupied,&socketOriginal,&hooks[4],socketStart);
     if(result!=VISE_OK){
         for(auto handle:hooks)if(handle.id)host.unregister_hook(handle);
         return result;
     }
     if(auto st=host.subscribe_event("double_trouble:es9",&event,nullptr,&listener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
-    if(item_probe::initialize(img.base_address))
-        host.log(VISE_LOG_INFO,"[DTitemCPP] read-only task and FK probe active");
-    else
-        host.log(VISE_LOG_WARN,"[DTitemCPP] probe unavailable for this task layout");
     host.log(VISE_LOG_INFO,"[DTpose] live pose, fast pose, expression and cloth hooks ready, waiting for ES9");
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*){
     deadline=0;
     target=nullptr;
-    item_probe::poseTarget=nullptr;
+    activePedId=0;
 }
