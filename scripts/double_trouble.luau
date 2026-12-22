@@ -134,8 +134,8 @@ local function requestArmory(ped,inventory,slots,selected,held)
     feedback(if added>0 then "Pedido aceito. Confira o armeiro e salve a partida." else "Opções já presentes ou solicitadas nesta partida.")
 end
 
--- Each catalog entry is a native duplicate of one spec. Never substitute
--- a low-detail world prop when the two specs are incompatible.
+-- The catalog keeps one marker per family. The short marker uses the paired
+-- shortarm's weapon specification at runtime.
 local pairsByFamily={
     short={2,3,0x893068AE,0x362C337E,"CC576A68D33D7E54"},
     long={9,10,0x62725AA5,0xA4C51AAE,"0F7C9AB52274E539"},
@@ -245,7 +245,7 @@ local function sampleGrip(hand,stage)
     local ox,oy,oz=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",hand.handle,0,0,0)
     local gx,gy,gz=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",hand.ped,ox,oy,oz)
     local _,_,endZ=vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",hand.handle,1,0,0)
-    log(string.format("left ES9 %s wristToOrigin=%.1fmm pitch=%.1f",stage,
+    log(string.format("left shortarm %s wristToOrigin=%.1fmm pitch=%.1f",stage,
         1000*math.sqrt((gx-lx)^2+(gy-ly)^2+(gz-lz)^2),math.deg(math.asin(math.clamp(endZ-oz,-1,1)))))
     log(string.format("pose %s leftX=%.3f leftYZ=%.3f,%.3f right=%.3f,%.3f,%.3f pitch=%.1f index=%.1f ring=%.1f leftIndex=%.1f leftRing=%.1f",
         stage,lx,ly,lz,x,y,z,math.deg(math.asin(math.clamp(tip-base,-1,1))),span(0x48509005),span(0xD21B25F4),
@@ -256,14 +256,42 @@ local function releaseHand()
     if not hand then return end
     attempted.hand=nil
     if hand.signalled then vise.events.emit("double_trouble:es9",false) end
+    local returning=hand.family=="short" and hand.signalled and hand.partner~=nil
+    if returning then attempted.returnShort={handle=hand.handle,ped=hand.ped,kind=hand.partner,checks=0} end
     -- Never hide a partner that has moved into the primary hand.
     if exists(hand.ped) and exists(hand.handle) and entityAt(hand.ped,0)~=hand.handle and entityAt(hand.ped,1)~=hand.handle
-        and entityAt(hand.ped,hand.point)==hand.handle then
+        and entityAt(hand.ped,hand.point)==hand.handle
+        and not (returning and vise.native.call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",hand.ped)==hand.partner) then
         visibility(hand.ped,hand.point,false)
         if hand.visible then visibility(hand.ped,hand.point,true) end
         vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",hand.handle,hand.visible)
     end
     log("dual released "..hand.family)
+end
+
+local function restoreRegularShort(ped,selected,slots)
+    local weapon=attempted.returnShort
+    if not weapon then return end
+    if weapon.ped~=ped or not exists(weapon.handle) then
+        attempted.returnShort=nil
+        return
+    end
+    if selected~=weapon.kind then return end
+    local point=if slots[0]==selected and entityAt(ped,0)==weapon.handle then 0
+        elseif slots[1]==selected and entityAt(ped,1)==weapon.handle then 1 else nil
+    if not point then return end
+    if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",weapon.handle) then
+        vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",weapon.handle,true)
+        if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",weapon.handle) then
+            vise.events.emit("double_trouble:es9:display",point)
+        end
+    end
+    weapon.checks+=1
+    local visible=vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",weapon.handle)
+    if visible or weapon.checks>=3 then
+        log(string.format("returned shortarm=%08X point=%d visible=%s",selected,point,tostring(visible)))
+        attempted.returnShort=nil
+    end
 end
 
 -- GTA VI hand tags. Resolve indices on this skeleton, never assume the
@@ -321,7 +349,8 @@ local function pinGrip(h,fit)
 end
 
 local function logShortVisibility(hand,stage)
-    log(string.format("left ES9 visibility stage=%s point=%d visible=%s scriptVisible=%s drawable=%s alpha=%d",stage,hand.point,
+    log(string.format("left shortarm visibility stage=%s partner=%08X point=%d visible=%s scriptVisible=%s drawable=%s alpha=%d",
+        stage,hand.partner,hand.point,
         tostring(vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",hand.handle)),
         tostring(vise.native.call("ENTITY::IS_ENTITY_VISIBLE_TO_SCRIPT","h->b",hand.handle)),
         tostring(vise.native.call("ENTITY::DOES_ENTITY_HAVE_DRAWABLE","h->b",hand.handle)),
@@ -343,7 +372,7 @@ end
 local function shortWait(s,reason)
     if s.shortWait~=reason then
         s.shortWait=reason
-        if reason then log("left ES9 waiting: "..reason) end
+        if reason then log("left shortarm waiting: "..reason) end
     end
 end
 
@@ -357,7 +386,7 @@ local function updateMirror(hand,seconds,s)
     readCarry(s,ped)
     if s.pickupSamples>0 then return false end
     if not vise.native.call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",hand.handle,ped) then
-        log("ES9 hand reservation released: partner detached")
+        log("Shortarm hand reservation released: partner detached")
         return false
     end
     local side,reason=dominantSide(ped,hand.weapon,hand.handle,hand.source)
@@ -372,7 +401,7 @@ local function updateMirror(hand,seconds,s)
     if hand.displayChecks<3 and hand.displayIn<=0 then
         hand.displayIn=0.25
         hand.displayChecks+=1
-        if not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",hand.handle) then
+        if hand.displayChecks==1 or not vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",hand.handle) then
             vise.events.emit("double_trouble:es9:display",hand.point)
         end
         if hand.displayChecks==2 then logShortVisibility(hand,"settled") end
@@ -384,7 +413,7 @@ local function updateMirror(hand,seconds,s)
     local firing=vise.native.call("PED::IS_PED_SHOOTING","h->b",ped)
     if aiming~=hand.aiming or reloading~=hand.reloading or firing~=hand.firing then
         hand.aiming,hand.reloading,hand.firing=aiming,reloading,firing
-        log(string.format("ES9 current pose aim=%s reload=%s fire=%s",
+        log(string.format("shortarm current pose partner=%08X aim=%s reload=%s fire=%s",hand.partner,
             tostring(aiming),tostring(reloading),tostring(firing)))
     end
     hand.sampleIn=(hand.sampleIn or 0)-seconds
@@ -393,6 +422,13 @@ local function updateMirror(hand,seconds,s)
         pcall(sampleGrip,hand,"current")
     end
     return true
+end
+
+local function setShortPartner(s,id)
+    if s.shortPartner~=id then
+        s.shortPartner=id
+        vise.events.emit("double_trouble:short:partner",id or 0)
+    end
 end
 
 local function updatePairs(s,ped,slots,types,selected)
@@ -410,11 +446,40 @@ local function updatePairs(s,ped,slots,types,selected)
             if not state.icon and state.age==2 then log("picture pending "..key) end
         end
         local marker,base=pair[3],pair[4]
-        local partner
-        for _,i in ipairs({pair[1],pair[2]}) do
-            if slots[i]==base and types[i]==key then partner=i end
+        local partner,carried
+        local carriedPoint
+        local onlyShort, ambiguousShort
+        for _,i in ipairs({pair[1],pair[2],0,1}) do
+            local id=slots[i]
+            if id and id~=marker and types[i]==key and (key=="short" or (id==base and i~=1)) then
+                if i==pair[1] or i==pair[2] then
+                    partner=i
+                else
+                    carried,carriedPoint=id,i
+                end
+                if key=="short" then
+                    if onlyShort and id~=onlyShort then ambiguousShort=true end
+                    onlyShort=onlyShort or id
+                end
+            end
         end
-        local allowed=partner~=nil or (slots[0]==base and types[0]==key)
+        local activePoint=if slots[0]==marker then 0 elseif key=="short" and slots[1]==marker then 1 else nil
+        if key=="short" then
+            local markerPoint=activePoint or (if slots[pair[1]]==marker then pair[1] elseif slots[pair[2]]==marker then pair[2] else nil)
+            -- Configure the item before the game creates its object in the armory.
+            -- With two ordinary shortarms there is no unique partner until the marker occupies a slot.
+            setShortPartner(s,if markerPoint then (carried or (partner and slots[partner]))
+                elseif not ambiguousShort then onlyShort else nil)
+            local sourcePoint=carriedPoint or partner
+            if markerPoint and markerPoint~=1 and sourcePoint and sourcePoint~=1 and not wheelDown
+                and not pickingUp and occupied==0 and debugView.mirror then
+                local current,sourceObject=entityAt(ped,markerPoint),entityAt(ped,sourcePoint)
+                if exists(current) and exists(sourceObject) and current~=sourceObject and modelOf(current)~=modelOf(sourceObject) then
+                    vise.events.emit("double_trouble:short:refresh",markerPoint*10+sourcePoint)
+                end
+            end
+        end
+        local allowed=partner~=nil or carried~=nil
         -- Avoid toggling permissions during the holster-to-hand transition.
         state.absent=if allowed then 0 else (state.absent or 0)+1
         if (allowed or state.absent>=3) and state.allowed~=allowed and keyValid(marker)
@@ -423,7 +488,6 @@ local function updatePairs(s,ped,slots,types,selected)
             state.allowed=allowed
             log("availability "..key.."="..tostring(allowed))
         end
-        local activePoint=if slots[0]==marker then 0 elseif key=="short" and slots[1]==marker then 1 else nil
         if activePoint and selected==marker then
             if partner then
                 family,point,drawn=key,partner,activePoint
@@ -450,17 +514,28 @@ local function updatePairs(s,ped,slots,types,selected)
         return
     end
     local pair=pairsByFamily[family]
+    local partnerId=slots[point]
     local weapon,partnerEntity=entityAt(ped,drawn),entityAt(ped,point)
     local hand=attempted.hand
     if hand and (hand.ped~=ped or hand.handle~=partnerEntity or hand.weapon~=weapon or hand.point~=point
-        or hand.drawn~=drawn or hand.family~=family) then
+        or hand.drawn~=drawn or hand.family~=family or hand.partner~=partnerId) then
         releaseHand()
         hand=nil
     end
-    if not exists(weapon) or not exists(partnerEntity) or weapon==partnerEntity or modelOf(partnerEntity)~=modelOf(weapon)
-        or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",weapon)~=pair[3]
-        or vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",partnerEntity)~=pair[4] then
+    if not exists(weapon) or not exists(partnerEntity) or weapon==partnerEntity then
         if family=="short" then shortWait(s,"weapon objects") end
+        releaseHand()
+        return
+    end
+    local equippedType=vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",weapon)
+    local storedType=vise.native.call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",partnerEntity)
+    local equippedModel,storedModel=modelOf(weapon),modelOf(partnerEntity)
+    if (equippedType~=pair[3] and (family~="short" or equippedType~=partnerId))
+        or storedType~=partnerId or equippedModel~=storedModel then
+        if family=="short" then
+            shortWait(s,string.format("matching model partner=%08X drawn=%08X/%s stored=%08X/%s",
+                partnerId,equippedType,tostring(equippedModel),storedType,tostring(storedModel)))
+        end
         releaseHand()
         return
     end
@@ -472,17 +547,22 @@ local function updatePairs(s,ped,slots,types,selected)
             releaseHand()
             return
         end
-        -- The right-hand object can already accept its parts while the stored ES9's
+        -- The right-hand object can already accept its parts while the stored weapon's
         -- drawable is still being streamed. Check both on their own timelines.
         local appearance=s.shortAppearance
         if not appearance or appearance.original~=partnerEntity or appearance.handle~=weapon then
-            appearance={original=partnerEntity,handle=weapon,ped=ped,drawn=drawn,retries=6}
+            appearance={original=partnerEntity,handle=weapon,ped=ped,drawn=drawn,retries=if partnerId==pair[4] then 6 else 2}
             s.shortAppearance=appearance
         end
         if appearance.retries>0 then
-            local ok,matched=pcall(syncAppearance,appearance)
-            appearance.retries=if ok and matched then 0 else appearance.retries-1
-            if not ok then log("appearance unavailable "..tostring(matched)) end
+            if partnerId==pair[4] then
+                local ok,matched=pcall(syncAppearance,appearance)
+                appearance.retries=if ok and matched then 0 else appearance.retries-1
+                if not ok then log("appearance unavailable "..tostring(matched)) end
+            else
+                vise.events.emit("double_trouble:short:components",point+10*drawn)
+                appearance.retries-=1
+            end
         end
     end
     if hand and hand.source~=source then releaseHand() hand=nil end
@@ -502,7 +582,7 @@ local function updatePairs(s,ped,slots,types,selected)
         if not ok then log("appearance unavailable "..tostring(why)) end
     end
     attempted.hand={ped=ped,handle=partnerEntity,weapon=weapon,point=point,family=family,drawn=drawn,
-        source=source,target=target,sourceBone=sourceBone,targetBone=bone,
+        source=source,target=target,sourceBone=sourceBone,targetBone=bone,partner=partnerId,
         visible=vise.native.call("ENTITY::IS_ENTITY_VISIBLE","h->b",partnerEntity)}
     visibility(ped,point,true)
     vise.native.call("ENTITY::SET_ENTITY_VISIBLE","h,b->",partnerEntity,true)
@@ -519,13 +599,15 @@ local function updatePairs(s,ped,slots,types,selected)
     end
     local linked=vise.native.call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",partnerEntity,ped)
     log(string.format("dual %s equipped=%08X partner=%08X point=%d linked=%s side=%s->%s via=%s",
-        family,pair[3],pair[4],point,tostring(linked),source,target,method))
+        family,pair[3],partnerId,point,tostring(linked),source,target,method))
     if not linked then releaseHand() end
 end
 
 local last, owner, session = nil, nil, nil
 local function resetSession()
     releaseHand()
+    attempted.returnShort=nil
+    if session then setShortPartner(session,nil) end
     last,owner,session=nil,nil,nil
     wheelDown,navTime=false,0
 end
@@ -606,6 +688,7 @@ local function sample(manual)
     end
     if manual then requestArmory(ped,inventory,slots,selected,held) end
     updatePairs(session,ped,slots,types,selected)
+    restoreRegularShort(ped,selected,slots)
 end
 
 local nextItem = vise.joaat("INPUT_HUD_QUICK_SELECT_NEXT_ITEM")
@@ -629,7 +712,7 @@ end
 local menu={open=false,row=1}
 local menuRows={
     {label="Adicionar opções ao armeiro", id="armory"},
-    {label="Espelhamento da ES9", id="mirror"},
+    {label="Espelhamento das curtas", id="mirror"},
     {label="Mostrar esqueleto", id="bones"},
     {label="Mostrar dedos", id="fingers"},
     {label="Medidas dos braços", id="measure"},
@@ -922,5 +1005,5 @@ vise.on_tick(function(dt)
         if ok and selected~=pairsByFamily.long[3] then pcall(releaseHand) end
     end
 end)
-vise.on_unload(releaseHand)
-log("0.6.0-dev VISE ES9 current pose mirror | armory and world-space joint capture on F3")
+vise.on_unload(resetSession)
+log("0.6.0-dev VISE shortarm current pose mirror | armory and world-space joint capture on F3")

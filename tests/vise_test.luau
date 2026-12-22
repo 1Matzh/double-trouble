@@ -24,11 +24,15 @@ local speed=0
 local itemInteraction=false
 local nativeInteraction=false
 local partnerLinked=true
+local refreshPoint
 local partnerVisible,partnerAlpha,partnerDrawable=false,255,true
 local holsterVisible,partnerRendering=false,false
 local appearanceRequests=0
 local stockHidesPartner=false
 local shortComponentAttempts,shortComponents=0,nil
+local shortPartner,shortComponentsRequests=0,0
+local returnedVisibility=0
+local genericWeapon,rebuiltMarker=nil,false
 local crouch=0
 local ambiguous=false
 local jointTags={
@@ -56,9 +60,29 @@ local vise={
         draw_line=function() drawnLines+=1 end,
     },
     events={emit=function(topic,on)
+        if topic=="double_trouble:short:partner" then
+            assert(type(on)=="number" and on~=0x893068AE)
+            shortPartner=on
+            return
+        end
+        if topic=="double_trouble:short:components" then
+            assert(genericWeapon==shortPartner and (on==2 or on==3 or on==12 or on==13))
+            shortComponentsRequests+=1
+            return
+        end
+        if topic=="double_trouble:short:refresh" then
+            refreshPoint=on
+            return
+        end
         if topic=="double_trouble:es9:display" then
-            assert((on==2 or on==3) and chosen==0x893068AE and mode==true and not nativeInteraction and not itemInteraction)
-            appearanceRequests+=1
+            if on==0 or on==1 then
+                assert(slotMap[on]==chosen and chosen~=0x893068AE and mode==false)
+                returnedVisibility+=1
+                partnerVisible=true
+            else
+                assert((on==2 or on==3) and chosen==0x893068AE and mode==true and not nativeInteraction and not itemInteraction)
+                appearanceRequests+=1
+            end
             return
         end
         assert(topic=="double_trouble:es9" and type(on)=="boolean")
@@ -144,6 +168,7 @@ local vise={
                 return if slotMap[b]==0x893068AE or slotMap[b]==0x62725AA5 then copy else original
             end
             if name=="WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT" then
+                if genericWeapon then return if a==original or rebuiltMarker then genericWeapon else 0x893068AE end
                 if chosen==0x893068AE then return if a==original then 0x362C337E else chosen end
                 return if a==original then 0xA4C51AAE else 0x62725AA5 end
             if name=="WEAPON::_IS_WEAPON_MOD_ON_WEAPON_OBJECT" then
@@ -166,7 +191,10 @@ local vise={
             if name=="ENTITY::GET_ENTITY_ALPHA" then assert(a==original) return partnerAlpha end
             if name=="ENTITY::DOES_ENTITY_HAVE_DRAWABLE" then assert(a==original) return partnerDrawable end
             if name=="TASK::GET_IS_TASK_ACTIVE" then assert(a==player and b==0x00D) return nativeInteraction end
-            if name=="ENTITY::GET_ENTITY_MODEL" then return "matching" end
+            if name=="ENTITY::GET_ENTITY_MODEL" then
+                if genericWeapon and a==copy and not rebuiltMarker then return "old marker model" end
+                return "matching"
+            end
             if name=="PED::GET_PED_BONE_INDEX" then
                 if sampledJoints[b] then return b end
                 if b==2 then return 30 end -- diagnostic joints use the mocked skeleton
@@ -470,6 +498,20 @@ stockHidesPartner,partnerVisible=true,false
 advance(8)
 assert(hot().hand and mode==true and appearanceRequests==beforeHidden+1 and #grips==binds)
 stockHidesPartner=false
+-- The wheel selects the regular item while the original object is still in
+-- its holster. Recover it only after that same handle moves into the hand.
+local returnsBefore=returnedVisibility
+stockHidesPartner,partnerVisible=true,false
+chosen=es9
+advance(1)
+assert(not hot().hand and mode==false and returnedVisibility==returnsBefore)
+slotMap={[0]=es9,[3]=marker}
+advance(1)
+assert(partnerVisible and returnedVisibility==returnsBefore+1 and mode==false)
+stockHidesPartner=false
+slotMap,chosen={[0]=marker,[2]=es9},marker
+advance(1)
+assert(hot().hand and mode==true)
 -- Compare the same character with the mirror off and back on, and draw joints.
 local function menuKey(key)
     keyPressed=key
@@ -559,6 +601,45 @@ tick(1/60)
 assert(not hot().hand)
 lh,rh=nil,copy
 crouch=0
+-- The same inventory entry can use a pistol, a revolver or another shortarm.
+-- Wait for a rebuilt marker and preserve single-weapon behavior on wheel changes.
+for i,id in ipairs({0x5875B5DC,0x63900E61,0x817F229B}) do
+    local markerPoint=if i%2==1 then 2 else 3
+    local partnerPoint=5-markerPoint
+    genericWeapon,rebuiltMarker=id,false
+    slotMap,chosen={[partnerPoint]=id},0
+    advance(1)
+    assert(shortPartner==id and not hot().hand)
+    slotMap[markerPoint]=es9
+    advance(1)
+    assert(shortPartner==0 and not hot().hand)
+    slotMap,chosen={[markerPoint]=marker,[partnerPoint]=id},0
+    advance(1)
+    assert(shortPartner==id and allowed[marker] and not hot().hand)
+    local requestsBefore,partsBefore=#requests,shortComponentsRequests
+    slotMap,chosen={[0]=marker,[partnerPoint]=id},marker
+    refreshPoint=nil
+    advance(1)
+    assert(not hot().hand and mode==false and refreshPoint==partnerPoint)
+    rebuiltMarker=true
+    refreshPoint=nil
+    advance(2)
+    assert(hot().hand.partner==id and hot().hand.point==partnerPoint and mode==true and refreshPoint==nil)
+    assert(shortComponentsRequests==partsBefore+2 and #requests==requestsBefore)
+    nativeInteraction=true
+    tick(1/60)
+    assert(not hot().hand and mode==false)
+    nativeInteraction=false
+    advance(1)
+    assert(hot().hand and mode==true)
+    slotMap,chosen={[0]=id,[markerPoint]=marker},id
+    advance(1)
+    assert(shortPartner==id and not hot().hand and mode==false and #requests==requestsBefore)
+end
+slotMap,chosen={[2]=marker},0
+advance(3)
+assert(shortPartner==0 and not allowed[marker])
+genericWeapon=nil
 -- A respawn may reuse the exact same handle and inventory number.
 slotMap={}
 chosen=0
