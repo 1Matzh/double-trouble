@@ -3,13 +3,12 @@
 #include <vise.hpp>
 #include <algorithm>
 #include <atomic>
-#include <bit>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <mutex>
 #include "pose.hpp"
+#include "wheel_footer.hpp"
 
 namespace {
 using namespace dt;
@@ -19,21 +18,17 @@ using Resolve = void*(vise::NativeHandle*);
 using Skeleton = void*(void*);
 using FrameKey = uint64_t(uint64_t,uint64_t);
 using SocketOccupied = uint8_t(uint32_t,uint32_t);
-using FindEntityExtension = const void*(const void*,uint32_t);
 using SetVisibilityReason = void(void*,int,bool,bool);
-using LookupWeaponDefinition = void*(uint32_t);
-using WeaponComponent = const void*(uint32_t);
-using SetWeaponSlot = uintptr_t(void*,const void*,uint32_t,int,int);
-using BuildWeaponDescriptor = void*(void*,const void*);
+using FinishWeapon = void(const void*,int,void*);
+using HudScreenVisible = bool(const void*,uint16_t,uint32_t);
 struct WeaponCreation;
 struct WeaponCreationCallback;
 struct WeaponCreationPredicate;
 using MakeWeapon = int(const WeaponCreation*,int,WeaponCreationCallback*,WeaponCreationPredicate*);
 using GetScriptOwner = void(int*);
 using ExportEntity = void(void*,vise::NativeHandle*,int);
-using GetPedWeapons = void*(uint32_t);
-using BindWeaponObject = void(void*,const void*,void*);
 using DeleteWeaponObject = void(void*,bool);
+using UiFieldChanged = void(void*);
 vise::Host host{nullptr};
 enum class Stage { pose, fast, expression, clothBefore, clothAfter, count };
 struct StageStats {
@@ -47,28 +42,24 @@ struct PoseFrame {
     int recordCount{};
     size_t frameFloats=nativeFrameFloats;
 };
-vise_handle_t hooks[5]{},listener{},displayListener{},partnerListener{},componentListener{},heartbeat{};
+vise_handle_t hooks[5]{},listener{},replicaListener{},replicaHook{},wheelHook{},footerHook{},footerListener{},heartbeat{};
 Pass* original;
 Job *fastOriginal,*expressionOriginal,*clothOriginal;
 SocketOccupied* socketOriginal;
-Resolve* resolve;
+Resolve *resolve,*resolvePhysical;
 Skeleton* skeleton;
 FrameKey* frameKey;
-Resolve* resolvePhysical;
-FindEntityExtension* findEntityExtension;
 SetVisibilityReason* setVisibilityReason;
-LookupWeaponDefinition* lookupWeaponDefinition;
-WeaponComponent* weaponComponent;
-SetWeaponSlot* setWeaponSlotOriginal;
-BuildWeaponDescriptor* buildWeaponDescriptorOriginal;
-vise_handle_t shortSlotHook{},shortDescriptorHook{};
+FinishWeapon* finishWeaponOriginal;
 MakeWeapon* makeWeapon;
 GetScriptOwner* getScriptOwner;
 ExportEntity* exportEntity;
-GetPedWeapons* getPedWeapons;
-BindWeaponObject* bindWeaponObject;
 DeleteWeaponObject* deleteWeaponObject;
-vise_handle_t shortRefreshListener{};
+HudScreenVisible* hudScreenVisible;
+UiFieldChanged* uiFieldChangedOriginal;
+std::atomic<int> observedWheelState{-1};
+WheelFooter wheelFooter;
+WheelFooter::Refresh* refreshFooterOriginal;
 const uint8_t* image;
 Scratch work;
 Map mapping;
@@ -82,25 +73,6 @@ std::atomic<unsigned> skinPaired{},skinMirrored{},branchMask{},failure{};
 vise::NativeHandle lastPed{};
 void* lastState;
 bool enabled;
-struct OffhandDisplay {
-    vise::NativeHandle ped,weapon;
-    int point{};
-    uint32_t kind{};
-};
-OffhandDisplay offhandDisplay,borrowedShortarm;
-constexpr int holsterVisibilityReason=4;
-constexpr uint32_t holsterHiddenMask=~(1u<<holsterVisibilityReason);
-constexpr uint32_t shortMarker=0x893068AE,es9=0x362C337E;
-std::atomic<const void*> shortDefinition{};
-std::atomic<uint32_t> shortPartner{es9};
-struct ShortSpecOverride {
-    void* marker{};
-    void* original{};
-    void* applied{};
-};
-ShortSpecOverride shortSpec;
-constexpr size_t weaponSpecOffset=0x28;
-
 template<class T> T read(const void* p,size_t off){
     T value;
     std::memcpy(&value,static_cast<const uint8_t*>(p)+off,sizeof(T));
@@ -110,99 +82,6 @@ template<class T> T read(const void* p,size_t off){
 bool readable(const void* p){
     const auto address=reinterpret_cast<uintptr_t>(p);
     return address>=0x10000u && address<0x0000800000000000ull;
-}
-
-void* exactWeaponDefinition(uint32_t id){
-    auto definition=lookupWeaponDefinition(id);
-    return definition && read<uint32_t>(definition,0x20)==id && read<uint8_t>(definition,0x19)==1
-        ?definition:nullptr;
-}
-
-bool replaceWeaponSpec(void* entry,void* expected,void* replacement){
-    auto slot=reinterpret_cast<void* volatile*>(static_cast<uint8_t*>(entry)+weaponSpecOffset);
-    MEMORY_BASIC_INFORMATION page{};
-    const auto address=reinterpret_cast<uintptr_t>(slot);
-    if(address%alignof(void*) || !VirtualQuery(reinterpret_cast<const void*>(address),&page,sizeof page) ||
-       page.State!=MEM_COMMIT || page.Protect!=PAGE_READWRITE)return false;
-    return InterlockedCompareExchangePointer(slot,replacement,expected)==expected;
-}
-
-void restoreShortSpec(){
-    shortDefinition=nullptr;
-    const auto previous=shortSpec;
-    shortSpec={};
-    if(!previous.marker)return;
-    __try {
-        if(exactWeaponDefinition(shortMarker)==previous.marker)
-            replaceWeaponSpec(previous.marker,previous.applied,previous.original);
-    }__except(EXCEPTION_EXECUTE_HANDLER){}
-}
-
-const void* applyShortSpec(uint32_t id){
-    __try {
-        const auto marker=exactWeaponDefinition(shortMarker);
-        const auto stock=exactWeaponDefinition(es9);
-        const auto partner=exactWeaponDefinition(id);
-        if(!marker || !stock || !partner)return nullptr;
-        const auto factorySpec=read<void*>(stock,weaponSpecOffset);
-        const auto desired=read<void*>(partner,weaponSpecOffset);
-        if(!factorySpec || !desired)return nullptr;
-        const auto previous=shortSpec.marker==marker?shortSpec.applied:factorySpec;
-        // Keep the inventory GUID. The engine reads the specification when it
-        // constructs a weapon. Objects already attached can keep their drawable.
-        if(!replaceWeaponSpec(marker,previous,desired))return nullptr;
-        shortSpec={marker,factorySpec,desired};
-        return desired;
-    }__except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
-}
-
-void VISE_CALL shortPartnerEvent(void*,vise_str_view_t,vise_str_view_t payload){
-    if(!lookupWeaponDefinition || !payload.data || !payload.len)return;
-    uint32_t id=0;
-    const auto end=payload.data+payload.len;
-    const auto parsed=std::from_chars(payload.data,end,id);
-    if(parsed.ec!=std::errc{} || parsed.ptr!=end || id==shortMarker)return;
-    if(id==shortPartner.load() && (id==es9 || shortDefinition.load()))return;
-    if(id && id!=es9){
-        vise::NativeCall call;
-        call.push_u32(id);
-        if(host.invoke_native(0x0F57373710CB6546ull,call)!=VISE_OK || !call.return_u32())return;
-    }
-    const auto donor=id && id!=es9?applyShortSpec(id):nullptr;
-    if(donor)shortDefinition=donor;else restoreShortSpec();
-    shortPartner=id;
-    char line[120];
-    std::snprintf(line,sizeof line,"[DTpartner] short=%08X definition=%s",id,
-                  donor?"inventory spec assigned":(id && id!=es9?"unavailable":"original"));
-    host.log(VISE_LOG_INFO,line);
-}
-
-uintptr_t traceShortSlot(void* slot,const void* id,uint32_t item,int object,int reason){
-    const auto before=read<uint32_t>(slot,0x50);
-    const auto point=read<int>(slot,0xa0);
-    const auto result=setWeaponSlotOriginal(slot,id,item,object,reason);
-    if((point==2 || point==3) && (before==shortMarker || item==shortMarker)){
-        const auto after=read<uint32_t>(slot,0x50);
-        char line[144];
-        std::snprintf(line,sizeof line,"[DTrefresh] slot=%d old=%08X request=%08X new=%08X object=%d reason=%08X",
-                      point,before,item,after,object,unsigned(reason));
-        host.log(VISE_LOG_INFO,line);
-    }
-    return result;
-}
-
-void* traceShortDescriptor(void* out,const void* inventoryItem){
-    const auto result=buildWeaponDescriptorOriginal(out,inventoryItem);
-    const auto definition=read<const void*>(out,0);
-    if(definition && read<uint32_t>(definition,0x20)==shortMarker){
-        const auto spec=read<const void*>(definition,weaponSpecOffset);
-        const auto specId=spec?read<uint32_t>(spec,0x20):0;
-        char line[128];
-        std::snprintf(line,sizeof line,"[DTrefresh] marker descriptor spec=%08X partner=%08X parts=%u",
-                      specId,shortPartner.load(),read<uint32_t>(out,0x1c));
-        host.log(VISE_LOG_INFO,line);
-    }
-    return result;
 }
 
 void* ownerSkeleton(const void* owner){
@@ -454,16 +333,16 @@ bool weaponGuid(vise::NativeHandle ped,int point,vise::NativeHandle& guid){
     return host.invoke_native(0xA71ADD9A96D61DDEull,call)==VISE_OK && call.return_u32() && guid.lo && guid.hi;
 }
 
-uint64_t weaponModel(vise::NativeHandle id);
+uint64_t weaponModel(vise::NativeHandle weapon){
+    vise::NativeCall call;
+    call.push_handle(weapon);
+    return host.invoke_native(0x6DEF2C9A2589560Cull,call)==VISE_OK?call.return_u64():0;
+}
 
-// The two callbacks use the inline storage and copy protocol of the title's
-// own weapon-object factory. The GUID remains the one already in the armory.
-struct alignas(16) ShortRefresh {
-    vise::NativeHandle ped,oldWeapon,partner,guid;
-    uint32_t partnerType{};
-    int markerPoint{},partnerPoint{};
+struct ReplicaRequest {
+    vise::NativeHandle ped,source;
+    uint32_t type{},generation{};
 };
-static_assert(sizeof(ShortRefresh)==0x50);
 
 struct alignas(16) WeaponCreation {
     vise::NativeHandle ped;
@@ -475,311 +354,288 @@ struct alignas(16) WeaponCreation {
     int rotationOrder=2;
     uint8_t options[0x2c]{};
 };
-static_assert(offsetof(WeaponCreation,guid)==0x28 && offsetof(WeaponCreation,padding)==0x38 &&
-              offsetof(WeaponCreation,position)==0x40 &&
+static_assert(offsetof(WeaponCreation,guid)==0x28 && offsetof(WeaponCreation,position)==0x40 &&
               offsetof(WeaponCreation,rotationOrder)==0x60 && sizeof(WeaponCreation)==0x90);
 
 struct alignas(16) WeaponCreationCallback {
-    ShortRefresh context;
-    void (*complete)(const ShortRefresh*,int,void*);
-    void (*copy)(ShortRefresh*,const ShortRefresh*);
-    void (*destroy)(ShortRefresh*){};
+    ReplicaRequest context;
+    uint8_t padding[0x50-sizeof(ReplicaRequest)]{};
+    void (*complete)(const ReplicaRequest*,int,void*);
+    void (*copy)(ReplicaRequest*,const ReplicaRequest*);
+    void (*destroy)(ReplicaRequest*){};
+    uint8_t trailingPadding[8]{};
 };
 static_assert(offsetof(WeaponCreationCallback,complete)==0x50 &&
-              offsetof(WeaponCreationCallback,copy)==0x58 && offsetof(WeaponCreationCallback,destroy)==0x60);
+              offsetof(WeaponCreationCallback,copy)==0x58 && offsetof(WeaponCreationCallback,destroy)==0x60 &&
+              sizeof(WeaponCreationCallback)==0x70);
 
 struct alignas(16) WeaponCreationPredicate {
-    // An empty predicate selects the game's default streaming check. The
-    // factory initializes this storage itself and uses its own destructor.
     uint8_t storage[0x70]{};
 };
 
-std::mutex shortRefreshMutex;
-ShortRefresh lastRefresh,readyRefresh;
-vise::NativeHandle readyWeapon{};
-bool refreshInFlight{};
+constexpr int holsterVisibilityReason=4;
+std::mutex replicaMutex;
+ReplicaRequest desired,completed;
+vise::NativeHandle replica,completedObject;
+bool streaming{},completionPending{};
+ULONGLONG retryAfter{};
 
-void weaponCreated(const ShortRefresh* request,int,void* object){
+void weaponCreated(const ReplicaRequest* request,int,void* object){
     vise::NativeHandle handle{};
-    if(object)exportEntity(object,&handle,2);
-    std::scoped_lock guard(shortRefreshMutex);
-    readyRefresh=*request;
-    readyWeapon=handle;
-    refreshInFlight=false;
-    if(!readyWeapon.valid())host.log(VISE_LOG_WARN,"[DTrefresh] game did not create the replacement weapon");
-}
-
-void copyWeaponCallback(ShortRefresh* destination,const ShortRefresh* source){
-    std::memcpy(destination,source,sizeof(ShortRefresh));
-}
-
-int reportWeaponFactoryFault(const EXCEPTION_POINTERS* fault){
-    const auto address=reinterpret_cast<uintptr_t>(fault->ExceptionRecord->ExceptionAddress);
-    const auto base=reinterpret_cast<uintptr_t>(image);
-    char line[128];
-    if(address>=base && address-base<184995840){
-        std::snprintf(line,sizeof line,"[DTrefresh] weapon factory fault %08lX at game+%zX",
-                      fault->ExceptionRecord->ExceptionCode,address-base);
-    }else{
-        std::snprintf(line,sizeof line,"[DTrefresh] weapon factory fault %08lX at %p",
-                      fault->ExceptionRecord->ExceptionCode,fault->ExceptionRecord->ExceptionAddress);
+    if(object){
+        setVisibilityReason(object,holsterVisibilityReason,false,true);
+        exportEntity(object,&handle,2);
+        if(!handle.valid())deleteWeaponObject(object,true);
     }
-    host.log(VISE_LOG_ERROR,line);
-    return EXCEPTION_EXECUTE_HANDLER;
+    const std::scoped_lock lock(replicaMutex);
+    completed=*request;
+    completedObject=handle;
+    completionPending=true;
+    streaming=false;
 }
 
-int enqueueWeaponCreation(const WeaponCreation& params,const ShortRefresh& request){
-    int owner{};
-    WeaponCreationCallback completion{request,&weaponCreated,&copyWeaponCallback};
+void finishWeapon(const void* state,int job,void* object){
+    if(read<decltype(WeaponCreationCallback::complete)>(state,0xf0)!=&weaponCreated){
+        finishWeaponOriginal(state,job,object);
+        return;
+    }
+    // The factory has already read the stock record. Clear its ped handle in
+    // this completion only, so the spawned prop never takes the stock GUID.
+    alignas(16) uint8_t visualState[0x108];
+    std::memcpy(visualState,state,sizeof visualState);
+    std::memset(visualState,0,sizeof(vise::NativeHandle));
+    finishWeaponOriginal(visualState,job,object);
+}
+
+int enqueueReplica(const WeaponCreation& params,const ReplicaRequest& request){
+    WeaponCreationCallback callback{request,{},&weaponCreated,
+        [](ReplicaRequest* out,const ReplicaRequest* in){*out=*in;}};
     WeaponCreationPredicate predicate;
+    int owner{};
     __try {
         getScriptOwner(&owner);
-        return makeWeapon(&params,owner,&completion,&predicate);
-    }__except(reportWeaponFactoryFault(GetExceptionInformation())){return -1;}
+        return makeWeapon(&params,owner,&callback,&predicate);
+    }__except(EXCEPTION_EXECUTE_HANDLER){
+        host.log(VISE_LOG_WARN,"[DTreplica] weapon factory failed");
+        return -1;
+    }
 }
 
-void finishShortRefresh(){
-    ShortRefresh request;
-    vise::NativeHandle replacement;
+void deleteReplica(vise::NativeHandle handle){
+    if(handle.valid()){
+        if(auto object=resolvePhysical(&handle))deleteWeaponObject(object,true);
+    }
+}
+
+void clearReplica(){
+    const auto old=replica;
+    replica={};
+    ++desired.generation;
+    desired.ped={};
+    desired.source={};
+    desired.type=0;
+    deleteReplica(old);
+}
+
+void finishReplica(){
+    ReplicaRequest request;
+    vise::NativeHandle object;
     {
-        std::scoped_lock guard(shortRefreshMutex);
-        if(!readyWeapon.valid())return;
-        request=readyRefresh;
-        replacement=readyWeapon;
-        readyWeapon={};
+        const std::scoped_lock lock(replicaMutex);
+        if(!completionPending)return;
+        request=completed;
+        object=completedObject;
+        completionPending=false;
     }
-    const auto object=resolvePhysical(&replacement);
-    if(!object)return;
-    const auto ped=resolve(&request.ped);
-    const auto activePed=read<const void*>(image,0xab56e38);
-    const auto partnerModel=weaponModel(request.partner);
-    const bool partnerCarried=weaponAt(request.ped,0)==request.partner ||
-        weaponAt(request.ped,2)==request.partner || weaponAt(request.ped,3)==request.partner;
-    if(ped && ped==activePed && partnerCarried && partnerModel && shortPartner.load()==request.partnerType &&
-       weaponType(replacement)==shortMarker && weaponModel(replacement)==partnerModel){
-        auto markerPoint=request.markerPoint;
-        if(weaponAt(request.ped,0)==request.oldWeapon)markerPoint=0;
-        if(weaponAt(request.ped,2)==request.oldWeapon)markerPoint=2;
-        if(weaponAt(request.ped,3)==request.oldWeapon)markerPoint=3;
-        vise::NativeHandle currentGuid{};
-        if(weaponAt(request.ped,markerPoint)==request.oldWeapon &&
-           weaponGuid(request.ped,markerPoint,currentGuid) && currentGuid==request.guid){
-            const auto component=getPedWeapons(read<uint32_t>(ped,0x9c));
-            if(component){
-                // The game replaces the old render object and updates the live
-                // attachment using the original GUID and its current ammo state.
-                const uint64_t guid[3]={std::rotl(currentGuid.lo,32),std::rotl(currentGuid.hi,32),0};
-                bindWeaponObject(static_cast<uint8_t*>(component)+0x58,guid,object);
-                if(weaponAt(request.ped,markerPoint)==replacement){
-                    host.log(VISE_LOG_INFO,"[DTrefresh] replaced the weapon object in its original slot");
-                    return;
-                }
-                host.log(VISE_LOG_WARN,"[DTrefresh] replacement submitted; waiting for the game to resolve the slot");
-                return;
-            }
-        }
+    const auto model=weaponModel(request.source);
+    if(!object.valid() || request.generation!=desired.generation ||
+       selectedWeapon(request.ped)!=request.type || weaponAt(request.ped,0)!=request.source ||
+       object==request.source || weaponType(object)!=request.type || !model || weaponModel(object)!=model){
+        deleteReplica(object);
+        return;
     }
-    // A different partner or save can load while the factory is streaming.
-    deleteWeaponObject(object,false);
-    host.log(VISE_LOG_INFO,"[DTrefresh] discarded a replacement after the weapon selection changed");
-}
-
-void VISE_CALL refreshShortWeapon(void*,vise_str_view_t,vise_str_view_t payload){
-    if(!payload.len || payload.len>2 || !payload.data)return;
-    int points{};
-    const auto end=payload.data+payload.len;
-    const auto parsed=std::from_chars(payload.data,end,points);
-    if(parsed.ec!=std::errc{} || parsed.ptr!=end || points<0 || points>33)return;
-    const auto markerPoint=points/10,partnerPoint=points%10;
-    if(markerPoint==1 || partnerPoint==1 || partnerPoint>3 || markerPoint==partnerPoint)return;
-    vise::NativeCall call;
-    if(host.invoke_native(0x6471F11FF69D8A77ull,call)!=VISE_OK)return;
-    ShortRefresh request{call.return_handle(),{},{},{},shortPartner.load(),markerPoint,partnerPoint};
-    if(!request.ped.valid() || !request.partnerType || (request.partnerType!=es9 && !shortDefinition.load()))return;
-    request.oldWeapon=weaponAt(request.ped,markerPoint);
-    request.partner=weaponAt(request.ped,partnerPoint);
-    if(!request.oldWeapon.valid() || !request.partner.valid() || request.oldWeapon==request.partner ||
-       weaponType(request.oldWeapon)!=shortMarker || weaponType(request.partner)!=request.partnerType ||
-       !weaponGuid(request.ped,markerPoint,request.guid))return;
-    const auto model=weaponModel(request.partner);
-    if(!model || weaponModel(request.oldWeapon)==model)return;
-    WeaponCreation params;
-    params.ped=request.ped;
-    params.guid=request.guid;
-    call.reset();
-    call.push_handle(request.ped);
-    call.push_u32(1);
-    if(host.invoke_native(0x6C660BB25792A0F9ull,call)!=VISE_OK)return;
-    const auto position=call.return_vec3();
-    if(!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))return;
-    params.position[0]=position.x;
-    params.position[1]=position.y;
-    params.position[2]=position.z;
-    params.position[3]=1.f;
-    {
-        std::scoped_lock guard(shortRefreshMutex);
-        if(refreshInFlight || readyWeapon.valid() ||
-           (lastRefresh.ped==request.ped && lastRefresh.oldWeapon==request.oldWeapon && lastRefresh.partner==request.partner))return;
-        lastRefresh=request;
-        refreshInFlight=true;
+    replica=object;
+    const auto bytes=reinterpret_cast<const uint8_t*>(&object);
+    constexpr char hex[]="0123456789abcdef";
+    char payload[35]{};
+    payload[0]='"';
+    for(size_t i=0;i<sizeof object;++i){
+        payload[1+2*i]=hex[bytes[i]>>4];
+        payload[2+2*i]=hex[bytes[i]&15];
     }
-    const auto job=enqueueWeaponCreation(params,request);
-    if(job==-1){
-        std::scoped_lock guard(shortRefreshMutex);
-        refreshInFlight=false;
+    payload[33]='"';
+    host.emit_event("double_trouble:replica:ready",payload);
+    host.log(VISE_LOG_INFO,"[DTreplica] temporary copy ready");
+}
+
+void VISE_CALL replicaEvent(void*,vise_str_view_t,vise_str_view_t payload){
+    if(!payload.data || payload.len!=1)return;
+    if(payload.data[0]=='0'){clearReplica();return;}
+    if(payload.data[0]=='2' || payload.data[0]=='3'){
+        if(!replica.valid())return;
+        if(auto object=resolvePhysical(&replica))
+            setVisibilityReason(object,holsterVisibilityReason,payload.data[0]=='2',true);
+        return;
     }
-    char line[120];
-    std::snprintf(line,sizeof line,"[DTrefresh] rebuilding slot=%d partner=%08X request=%d",markerPoint,request.partnerType,job);
-    host.log(job==-1?VISE_LOG_WARN:VISE_LOG_INFO,line);
-}
-
-bool storedAt(const OffhandDisplay& display){
-    return display.weapon.valid() && weaponAt(display.ped,display.point)==display.weapon &&
-        weaponAt(display.ped,0)!=display.weapon && weaponAt(display.ped,1)!=display.weapon;
-}
-
-struct WeaponParts {
-    uint64_t header{};
-    uint32_t count{},capacity=40,stride=sizeof(uint32_t);
-    uint32_t reserved[5]{};
-    uint32_t keys[40]{};
-};
-static_assert(offsetof(WeaponParts,keys)==0x28);
-
-bool readWeaponParts(vise::NativeHandle id,WeaponParts& parts){
-    __try {
-        const auto object=resolvePhysical(&id);
-        if(!object || read<uint8_t>(object,0x30)!=4)return false;
-        const auto component=weaponComponent(read<uint32_t>(object,0x9c));
-        const auto weapon=component?read<const void*>(component,0x1f08):nullptr;
-        if(!weapon)return false;
-        const auto count=read<uint32_t>(weapon,0x44);
-        if(count>parts.capacity)return false;
-        for(uint32_t i=0;i<count;++i){
-            const auto part=read<const void*>(weapon,0x48+sizeof(void*)*i);
-            if(part)parts.keys[parts.count++]=read<uint32_t>(part,0x20);
-        }
-        return true;
-    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
-}
-
-uint64_t weaponModel(vise::NativeHandle id){
-    vise::NativeCall call;
-    call.push_handle(id);
-    return host.invoke_native(0x6DEF2C9A2589560Cull,call)==VISE_OK?call.return_u64():0;
-}
-
-bool hasWeaponPart(vise::NativeHandle id,uint32_t key){
-    vise::NativeCall call;
-    call.push_handle(id);
-    call.push_u32(key);
-    return host.invoke_native(0x0BBE7D0D80981DB3ull,call)==VISE_OK && call.return_u32()!=0;
-}
-
-void VISE_CALL shortComponentsEvent(void*,vise_str_view_t,vise_str_view_t payload){
-    if(!weaponComponent || !payload.data || !payload.len || payload.len>2 || !shortDefinition.load())return;
-    unsigned slots=0;
-    const auto end=payload.data+payload.len;
-    const auto parsed=std::from_chars(payload.data,end,slots);
-    if(parsed.ec!=std::errc{} || parsed.ptr!=end || slots/10>1 || (slots%10!=2 && slots%10!=3))return;
+    if(payload.data[0]!='1')return;
     vise::NativeCall call;
     if(host.invoke_native(0x6471F11FF69D8A77ull,call)!=VISE_OK)return;
     const auto ped=call.return_handle();
     if(!ped.valid())return;
+    const auto source=weaponAt(ped,0);
+    const auto type=selectedWeapon(ped);
+    if(!source.valid() || !type || weaponType(source)!=type)return;
+    if(desired.ped==ped && desired.source==source && desired.type==type && replica.valid()){
+        if(resolvePhysical(&replica))return;
+        replica={};
+    }
+    if(desired.ped!=ped || desired.source!=source || desired.type!=type){
+        clearReplica();
+        desired={ped,source,type,desired.generation};
+    }
+    const auto now=GetTickCount64();
+    if(now<retryAfter)return;
+    WeaponCreation params;
+    params.ped=ped;
+    if(!weaponGuid(ped,0,params.guid))return;
     call.reset();
     call.push_handle(ped);
-    if(host.invoke_native(0xA8FED2547BDA3A0Full,call)!=VISE_OK || call.return_u32()!=shortMarker)return;
-    const auto partner=weaponAt(ped,int(slots%10));
-    const auto marker=weaponAt(ped,int(slots/10));
-    if(!partner.valid() || !marker.valid() || partner==marker)return;
-    const auto model=weaponModel(partner);
-    if(!model || weaponModel(marker)!=model)return;
-    const auto partnerId=shortPartner.load();
-    call.reset();
-    call.push_handle(partner);
-    if(host.invoke_native(0xCBF8B37FBB89EB79ull,call)!=VISE_OK || call.return_u32()!=partnerId)return;
-    WeaponParts parts;
-    if(!readWeaponParts(partner,parts))return;
-    alignas(16) WeaponParts missing;
-    for(uint32_t i=0;i<parts.count;++i){
-        const auto key=parts.keys[i];
-        if(key && !hasWeaponPart(marker,key))missing.keys[missing.count++]=key;
+    call.push_u32(1);
+    if(host.invoke_native(0x6C660BB25792A0F9ull,call)!=VISE_OK)return;
+    const auto pos=call.return_vec3();
+    if(!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))return;
+    params.position[0]=pos.x;
+    params.position[1]=pos.y;
+    params.position[2]=pos.z;
+    params.position[3]=1.f;
+    {
+        const std::scoped_lock lock(replicaMutex);
+        if(streaming || completionPending)return;
+        streaming=true;
     }
-    if(!missing.count)return;
-    call.reset();
-    call.push_handle(marker);
-    call.push_u64(reinterpret_cast<uintptr_t>(&missing));
-    const auto applied=host.invoke_native(0x7EB4D8252084C7E1ull,call)==VISE_OK && call.return_u32()!=0;
-    unsigned confirmed=0;
-    for(uint32_t i=0;i<missing.count;++i)if(hasWeaponPart(marker,missing.keys[i]))++confirmed;
-    char line[112];
-    std::snprintf(line,sizeof line,"[DTpartner] partner=%08X components confirmed=%u/%u accepted=%u",partnerId,
-                  confirmed,missing.count,unsigned(applied));
-    host.log(VISE_LOG_INFO,line);
+    retryAfter=now+1200;
+    if(enqueueReplica(params,desired)==-1){
+        const std::scoped_lock lock(replicaMutex);
+        streaming=false;
+    }
 }
 
-bool applyOffhandVisibility(vise::NativeHandle weapon,bool show){
+bool wheelOpen(){
     __try {
-        auto object=resolvePhysical(&weapon);
-        if(!object || read<uint8_t>(object,0x30)!=4)return false;
-        if(!show){
-            setVisibilityReason(object,holsterVisibilityReason,false,true);
-            return true;
-        }
-        if(read<uint8_t>(object,0x34)&1)return false;
-        const auto extensionId=read<uint32_t>(image,0x92ab4d4);
-        if(extensionId>0x3d)return false;
-        auto extension=findEntityExtension(static_cast<uint8_t*>(object)+0x10,extensionId);
-        const auto mask=extension?read<uint32_t>(extension,8):~0u;
-        // The game combines several independent visibility conditions. Only
-        // lift the holster condition when it is the sole reason for hiding.
-        if(mask!=holsterHiddenMask){
-            char line[112];
-            std::snprintf(line,sizeof line,"[DTdisplay] left shortarm visibility mask=%08X, visible=%u",mask,
-                          unsigned(read<uint8_t>(object,0x34)&1));
-            host.log(VISE_LOG_INFO,line);
-            return false;
-        }
-        setVisibilityReason(object,holsterVisibilityReason,true,true);
-        const bool visible=(read<uint8_t>(object,0x34)&1)!=0;
-        host.log(VISE_LOG_INFO,visible?"[DTdisplay] left shortarm holster visibility enabled":
-                                       "[DTdisplay] left shortarm is still hidden after enabling holster visibility");
-        return true;
-    }__except(EXCEPTION_EXECUTE_HANDLER){
-        host.log(VISE_LOG_WARN,"[DTdisplay] visibility query unavailable");
-        return false;
+        const auto manager=read<const void*>(image,0x999abd8);
+        if(!manager)return false;
+        const auto entries=read<const void*>(manager,0x20);
+        const auto count=read<uint16_t>(manager,0x28);
+        return entries && count && hudScreenVisible(entries,count,0x2c790e9c);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+void observeWheelField(void* context){
+    __try {
+        if(read<int32_t>(context,0x10)<2)return;
+        const auto args=read<const void*>(context,0);
+        if(!args || read<uint32_t>(args,0)!=0xaae9639c)return;
+        const auto field=read<const void*>(args,8);
+        if(!readable(field))return;
+        // QuickSelect's VM object occupies a 512 byte cell on a small-object page.
+        // Resolve the containing cell while the field is live and keep only the scalars.
+        const auto address=reinterpret_cast<uintptr_t>(field);
+        const auto page=address&~uintptr_t{0x3fff};
+        const auto pageData=reinterpret_cast<const void*>(page);
+        if(address-page<0x130 || read<uint32_t>(pageData,0)!=0x200)return;
+        const auto offset=(address-page-0x130)%0x200;
+        const auto model=reinterpret_cast<const void*>(address-offset);
+        const auto descriptor=read<const void*>(model,0);
+        if(!readable(descriptor) || read<uint32_t>(descriptor,0x18)!=0x9010666b)return;
+        const auto focus=read<int32_t>(model,0xfc);
+        const auto customizing=read<uint8_t>(model,0x18c);
+        if(focus>=0 && focus<=10 && customizing<=1)
+            observedWheelState.store(focus+(customizing?16:0),std::memory_order_relaxed);
+    }__except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
+void uiFieldChanged(void* context){
+    observeWheelField(context);
+    uiFieldChangedOriginal(context);
+}
+
+bool reportWheel(){
+    static bool last{};
+    static int lastWheelState=-1;
+    static POINT lastCursor{-1,-1};
+    const bool open=wheelOpen();
+    if(open!=last){
+        last=open;
+        lastCursor={-1,-1};
+        lastWheelState=-1;
+        if(!open)observedWheelState.store(-1,std::memory_order_relaxed);
+        host.emit_event("double_trouble:wheel",open?"true":"false");
+    }
+    if(!open)return false;
+    const int state=observedWheelState.load(std::memory_order_relaxed);
+    if(state!=lastWheelState){
+        lastWheelState=state;
+        char payload[16];
+        std::snprintf(payload,sizeof payload,"%d",state);
+        host.emit_event("double_trouble:wheel:state",payload);
+    }
+    if(state>=0)return true;
+    const auto window=GetForegroundWindow();
+    DWORD pid{};
+    GetWindowThreadProcessId(window,&pid);
+    POINT p{};
+    RECT box{};
+    if(pid!=GetCurrentProcessId() || !GetCursorPos(&p) || !ScreenToClient(window,&p) ||
+       !GetClientRect(window,&box) || box.right<=0 || box.bottom<=0)return true;
+    if(p.x==lastCursor.x && p.y==lastCursor.y)return true;
+    lastCursor=p;
+    char payload[72];
+    const double x=double(p.x)/box.right,y=double(p.y)/box.bottom;
+    std::snprintf(payload,sizeof payload,"[%.5f,%.5f]",x,y);
+    host.emit_event("double_trouble:wheel:cursor",payload);
+    return true;
+}
+
+void VISE_CALL wheelFooterEvent(void*,vise_str_view_t,vise_str_view_t payload){
+    static bool invalidLogged{};
+    if(!wheelFooter.setCommand({payload.data?payload.data:"",payload.len}) && !invalidLogged){
+        invalidLogged=true;
+        host.log(VISE_LOG_WARN,"[DTfooter] invalid command state from VISE");
     }
 }
 
-void restoreOffhandVisibility(){
-    const auto previous=offhandDisplay;
-    offhandDisplay={};
-    if(previous.ped.valid() && selectedWeapon(previous.ped)!=previous.kind && storedAt(previous))
-        applyOffhandVisibility(previous.weapon,false);
+void refreshFooter(void* collection){
+    wheelFooter.beforeRefresh(collection);
+    refreshFooterOriginal(collection);
 }
 
-void VISE_CALL displayEvent(void*,vise_str_view_t,vise_str_view_t payload){
-    if(!setVisibilityReason || payload.len!=1 || !payload.data || payload.data[0]<'0' || payload.data[0]>'3')return;
-    const int point=payload.data[0]-'0';
-    if(point<2){
-        const auto previous=borrowedShortarm;
-        if(!previous.weapon.valid())return;
-        vise::NativeCall call;
-        if(host.invoke_native(0x6471F11FF69D8A77ull,call)!=VISE_OK || call.return_handle()!=previous.ped ||
-           selectedWeapon(previous.ped)!=previous.kind || weaponAt(previous.ped,point)!=previous.weapon)return;
-        if(applyOffhandVisibility(previous.weapon,true))host.log(VISE_LOG_INFO,"[DTdisplay] returned shortarm visibility to the drawn weapon");
-        return;
+void reportFooter(){
+    using Update=WheelFooter::Update;
+    static Update lastReport=Update::idle;
+    static bool anchorLogged{};
+    if(!anchorLogged && wheelFooter.dropAnchorFound()){
+        anchorLogged=true;
+        host.log(VISE_LOG_INFO,"[DTfooter] stock Drop action found in the native prompt strip");
     }
-    if(!enabled || GetTickCount64()>=deadline.load())return;
-    const OffhandDisplay display{lastPed,weaponAt(lastPed,point),point,shortPartner.load()};
-    if(!storedAt(display))return;
-    vise::NativeCall call;
-    call.push_handle(display.weapon);
-    if(host.invoke_native(0xCBF8B37FBB89EB79ull,call)!=VISE_OK || call.return_u32()!=display.kind)return;
-    borrowedShortarm=display;
-    if(offhandDisplay.ped!=display.ped || offhandDisplay.weapon!=display.weapon || offhandDisplay.point!=point)
-        restoreOffhandVisibility();
-    if(applyOffhandVisibility(display.weapon,true))offhandDisplay=display;
+    const auto result=wheelFooter.status();
+    if(result==lastReport)return;
+    lastReport=result;
+    switch(result){
+    case Update::equip:
+        host.log(VISE_LOG_INFO,"[DTfooter] native prompt registered: Equip Dual Wield");
+        break;
+    case Update::unequip:
+        host.log(VISE_LOG_INFO,"[DTfooter] native prompt registered: Unequip Dual Wield");
+        break;
+    case Update::full:
+        host.log(VISE_LOG_INFO,"[DTfooter] native prompt strip is full");
+        break;
+    case Update::fault:
+        host.log(VISE_LOG_WARN,"[DTfooter] native prompt collection could not be updated");
+        break;
+    case Update::idle:
+        break;
+    }
 }
 
 void* resolveState(vise::NativeHandle id,uint32_t& entityId){
@@ -794,7 +650,6 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     std::string_view mode(payload.data?payload.data:"",payload.len);
     if(mode!="true"){
         deadline=0;
-        restoreOffhandVisibility();
         return;
     }
     if(failure==17)return;
@@ -802,9 +657,8 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     if(host.invoke_native(0x6471F11FF69D8A77ull,c)!=VISE_OK){failure=22;return;}
     auto id=c.return_handle();
     if(!id.valid()){failure=21;return;}
-    c.reset();
-    c.push_handle(id);
-    if(host.invoke_native(0xA8FED2547BDA3A0Full,c)!=VISE_OK || c.return_u32()!=shortMarker){deadline=0;failure=23;return;}
+    if(!replica.valid() || id!=desired.ped || selectedWeapon(id)!=desired.type ||
+       weaponAt(id,0)!=desired.source){deadline=0;failure=23;return;}
     uint32_t entityId=0;
     void* state=resolveState(id,entityId);
     if(!state){deadline=0;failure=19;return;}
@@ -827,13 +681,14 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     deadline=GetTickCount64()+200;
 }
 void VISE_CALL tick(void*,double dt){
-    if(makeWeapon)finishShortRefresh();
+    wheelFooter.setOpen(reportWheel());
+    reportFooter();
+    if(makeWeapon)finishReplica();
     static double elapsed=0;
     elapsed+=dt;
     if(elapsed<1)return;
     elapsed=0;
     if(enabled && GetTickCount64()>=deadline.load()){
-        restoreOffhandVisibility();
         target=nullptr;
         activePedId=0;
         enabled=false;
@@ -877,7 +732,7 @@ void VISE_CALL tick(void*,double dt){
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     host=vise::Host(api);
     if(auto st=host.check();st!=VISE_OK)return st;
-    if(auto st=vise::fill_info(info,"double-trouble-pose","0.6.0","Double Trouble");st!=VISE_OK)return st;
+    if(auto st=vise::fill_info(info,"double-trouble-pose","0.7.0","Double Trouble");st!=VISE_OK)return st;
     vise_target_image_info_v1 img{};
     if(!host.has_hooks() || !host.has_events() || host.target_image(&img)!=VISE_OK ||
        !img.base_address || img.image_size!=184995840 || img.coff_timestamp!=0x6AF783D4 ||
@@ -922,66 +777,50 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     }else{
         host.log(VISE_LOG_INFO,"[DThand] left socket hook ready");
     }
+    const uint8_t hudStart[]={0x56,0x66,0x85,0xd2,0x74};
+    const uint8_t hudLookup[]={0x48,0x8b,0x05,0xb1,0xff,0x86,0x09};
     const uint8_t physicalStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x56,0x71,0x0e,0x00};
-    const uint8_t extensionStart[]={0x56,0x57,0x53,0x48,0x83,0xec,0x20,0x89,0xd6};
     const uint8_t reasonStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x20};
-    const uint8_t extensionIdLoad[]={0x8b,0x15,0xf0,0x17,0x79,0x08};
-    if(!std::memcmp(base+0x350170,physicalStart,sizeof physicalStart) &&
-       !std::memcmp(base+0x4e8f440,extensionStart,sizeof extensionStart) &&
-       !std::memcmp(base+0xba2f00,reasonStart,sizeof reasonStart) &&
-       !std::memcmp(base+0xb19cde,extensionIdLoad,sizeof extensionIdLoad) &&
-       host.subscribe_event("double_trouble:es9:display",&displayEvent,nullptr,&displayListener)==VISE_OK){
-        resolvePhysical=reinterpret_cast<Resolve*>(img.base_address+0x350170);
-        findEntityExtension=reinterpret_cast<FindEntityExtension*>(img.base_address+0x4e8f440);
-        setVisibilityReason=reinterpret_cast<SetVisibilityReason*>(img.base_address+0xba2f00);
-        host.log(VISE_LOG_INFO,"[DTdisplay] left shortarm visibility ready");
-    }
-    const uint8_t weaponLookupStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x28};
-    const uint8_t weaponTableLoad[]={0x48,0x8b,0x15,0x14,0x18,0x8a,0x0a};
-    const uint8_t drawSpecLoad[]={0x48,0x8b,0x40,0x28};
-    if(!std::memcmp(base+0x81790,weaponLookupStart,sizeof weaponLookupStart) &&
-       !std::memcmp(base+0x817a5,weaponTableLoad,sizeof weaponTableLoad) &&
-       !std::memcmp(base+0x50e13ae,drawSpecLoad,sizeof drawSpecLoad) &&
-       host.subscribe_event("double_trouble:short:partner",&shortPartnerEvent,nullptr,&partnerListener)==VISE_OK){
-        lookupWeaponDefinition=reinterpret_cast<LookupWeaponDefinition*>(img.base_address+0x81790);
-        host.log(VISE_LOG_INFO,"[DTpartner] inventory shortarm definition ready");
-    }else host.log(VISE_LOG_WARN,"[DTpartner] inventory shortarm definition unavailable");
-    const uint8_t slotStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x20};
-    const uint8_t descriptorStart[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0xb8,0x01,0x00,0x00};
-    if(lookupWeaponDefinition){
-        const auto slotTrace=host.register_hook(0x5339b0,&traceShortSlot,&setWeaponSlotOriginal,&shortSlotHook,slotStart);
-        const auto descriptorTrace=host.register_hook(0x120fdd0,&traceShortDescriptor,&buildWeaponDescriptorOriginal,&shortDescriptorHook,descriptorStart);
-        char line[100];
-        std::snprintf(line,sizeof line,"[DTrefresh] native observations slot=%d descriptor=%d",int(slotTrace),int(descriptorTrace));
-        host.log(VISE_LOG_INFO,line);
-    }
-    const uint8_t componentStart[]={0x89,0xc8,0x25,0x00,0x00,0x3e,0x00,0x3d,0x00,0x00,0x08,0x00};
-    if(resolvePhysical && !std::memcmp(base+0x4eaa5c0,componentStart,sizeof componentStart) &&
-       host.subscribe_event("double_trouble:short:components",&shortComponentsEvent,nullptr,&componentListener)==VISE_OK)
-        weaponComponent=reinterpret_cast<WeaponComponent*>(img.base_address+0x4eaa5c0);
     const uint8_t factoryStart[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0xa8,0x03,0,0};
+    const uint8_t finishStart[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0xf8,0x01,0,0};
     const uint8_t ownerStart[]={0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x48,0x8d,0x7c,0x24,0x2c};
     const uint8_t exportStart[]={0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xec,0x38};
-    const uint8_t pedWeaponsStart[]={0x89,0xc8,0x25,0,0,0x3e,0,0x3d,0,0,0x06,0};
-    const uint8_t bindStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x28};
     const uint8_t deleteStart[]={0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x48,0x89,0x4c,0x24,0x28};
-    if(resolvePhysical && lookupWeaponDefinition &&
-       !std::memcmp(base+0x4ab7600,factoryStart,sizeof factoryStart) &&
-       !std::memcmp(base+0x4f61e80,ownerStart,sizeof ownerStart) &&
-       !std::memcmp(base+0x2a6520,exportStart,sizeof exportStart) &&
-       !std::memcmp(base+0x50e1520,pedWeaponsStart,sizeof pedWeaponsStart) &&
-       !std::memcmp(base+0x12e00a0,bindStart,sizeof bindStart) &&
-       !std::memcmp(base+0x1363ea0,deleteStart,sizeof deleteStart) &&
-       host.subscribe_event("double_trouble:short:refresh",&refreshShortWeapon,nullptr,&shortRefreshListener)==VISE_OK){
-        getScriptOwner=reinterpret_cast<GetScriptOwner*>(img.base_address+0x4f61e80);
-        exportEntity=reinterpret_cast<ExportEntity*>(img.base_address+0x2a6520);
-        getPedWeapons=reinterpret_cast<GetPedWeapons*>(img.base_address+0x50e1520);
-        bindWeaponObject=reinterpret_cast<BindWeaponObject*>(img.base_address+0x12e00a0);
-        deleteWeaponObject=reinterpret_cast<DeleteWeaponObject*>(img.base_address+0x1363ea0);
-        makeWeapon=reinterpret_cast<MakeWeapon*>(img.base_address+0x4ab7600);
-        host.log(VISE_LOG_INFO,"[DTrefresh] automatic object replacement ready");
-    }else host.log(VISE_LOG_WARN,"[DTrefresh] automatic object replacement unavailable");
-    if(auto st=host.subscribe_event("double_trouble:es9",&event,nullptr,&listener);st!=VISE_OK)return st;
+    if(std::memcmp(base+0xe87b0,hudStart,sizeof hudStart) ||
+       std::memcmp(base+0x12ac20,hudLookup,sizeof hudLookup) ||
+       std::memcmp(base+0x350170,physicalStart,sizeof physicalStart) ||
+       std::memcmp(base+0xba2f00,reasonStart,sizeof reasonStart) ||
+       std::memcmp(base+0x4ab7600,factoryStart,sizeof factoryStart) ||
+       std::memcmp(base+0x4f61e80,ownerStart,sizeof ownerStart) ||
+       std::memcmp(base+0x2a6520,exportStart,sizeof exportStart) ||
+       std::memcmp(base+0x1363ea0,deleteStart,sizeof deleteStart))return VISE_ERR_NOT_SUPPORTED;
+    if(auto st=host.register_hook(0x4ab7d70,&finishWeapon,&finishWeaponOriginal,&replicaHook,finishStart);st!=VISE_OK)return st;
+    const uint8_t uiFieldStart[]={0x56,0x57,0x48,0x83,0xec,0x28,0x83,0x79,0x10,0x00,0x48,0x89,0xce};
+    if(host.register_hook(0x44cc950,&uiFieldChanged,&uiFieldChangedOriginal,&wheelHook,uiFieldStart)==VISE_OK)
+        host.log(VISE_LOG_INFO,"[DTquick] native focus and Customize observer ready");
+    else
+        host.log(VISE_LOG_WARN,"[DTquick] native wheel observer unavailable");
+    if(wheelFooter.initialize(base) &&
+       host.register_hook(WheelFooter::refreshRva,&refreshFooter,&refreshFooterOriginal,&footerHook,
+                          WheelFooter::refreshStart)==VISE_OK){
+        if(host.subscribe_event("double_trouble:wheel:footer",&wheelFooterEvent,nullptr,&footerListener)==VISE_OK)
+            host.log(VISE_LOG_INFO,"[DTfooter] native PromptRegistry command hook ready");
+        else{
+            host.unregister_hook(footerHook);
+            host.log(VISE_LOG_WARN,"[DTfooter] native command event subscription failed");
+        }
+    }else{
+        host.log(VISE_LOG_WARN,"[DTfooter] native prompt registration is unavailable");
+    }
+    hudScreenVisible=reinterpret_cast<HudScreenVisible*>(img.base_address+0xe87b0);
+    resolvePhysical=reinterpret_cast<Resolve*>(img.base_address+0x350170);
+    setVisibilityReason=reinterpret_cast<SetVisibilityReason*>(img.base_address+0xba2f00);
+    getScriptOwner=reinterpret_cast<GetScriptOwner*>(img.base_address+0x4f61e80);
+    exportEntity=reinterpret_cast<ExportEntity*>(img.base_address+0x2a6520);
+    deleteWeaponObject=reinterpret_cast<DeleteWeaponObject*>(img.base_address+0x1363ea0);
+    makeWeapon=reinterpret_cast<MakeWeapon*>(img.base_address+0x4ab7600);
+    if(auto st=host.subscribe_event("double_trouble:replica",&replicaEvent,nullptr,&replicaListener);st!=VISE_OK)return st;
+    if(auto st=host.subscribe_event("double_trouble:pose",&event,nullptr,&listener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
     host.log(VISE_LOG_INFO,"[DTpose] live pose, fast pose, expression and cloth hooks ready, waiting for shortarm");
     return VISE_OK;
@@ -990,5 +829,5 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*){
     deadline=0;
     target=nullptr;
     activePedId=0;
-    restoreShortSpec();
+    clearReplica();
 }

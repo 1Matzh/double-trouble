@@ -1,4 +1,6 @@
+#define NOMINMAX
 #include "../native/pose.hpp"
+#include "../native/wheel_footer.hpp"
 #include <cassert>
 #include <initializer_list>
 #include <cstdio>
@@ -151,6 +153,14 @@ static void shoulderTests(){
     assert(!rig.branchMask && !rig.skinMirrored);
 }
 int main(){
+    WheelFooter footer;
+    assert(footer.setCommand("1"));
+    assert(footer.setCommand("2"));
+    assert(footer.setCommand("0"));
+    assert(!footer.setCommand("\"2\""));
+    assert(!footer.setCommand("3"));
+    assert(!footer.setCommand("4294967296"));
+    puts("Native footer JSON command states OK");
     shoulderTests();
     constexpr int count=39;
     Map m{};

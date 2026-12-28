@@ -1,4 +1,4 @@
-# Arquivos locais, dados do jogo, backups e saídas de build
+# Local files, game data, backups and build output
 /.dev/
 /runtime*/
 /dist/

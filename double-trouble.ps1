@@ -1,71 +1,41 @@
+#requires -Version 7.0
 param(
-    [ValidateSet('ativar','desativar','status','jogar')][string]$Acao='status',
-    [string]$Vodka=$env:VODKA_DIR,
-    [string]$Mods=(Join-Path $PSScriptRoot 'runtime-vodka/mods')
+    [ValidateSet('Enable','Disable','Status')][string]$Action='Status',
+    [string]$Runner=$env:VODKA_DIR
 )
 $ErrorActionPreference='Stop'
-if ($Acao -eq 'jogar') {
-    $config=Get-Content -LiteralPath "$env:APPDATA/app.skuza.vodka/launcher-config.json" -Raw | ConvertFrom-Json
-    if (!$Vodka) { $Vodka=Split-Path $config.paths.larpExe }
+if (!$Runner) { throw 'Pass -Runner or set VODKA_DIR.' }
+$runnerRoot=(Resolve-Path -LiteralPath $Runner).Path
+$files=@(
+    (Join-Path $runnerRoot 'scripts/double_trouble.luau'),
+    (Join-Path $runnerRoot 'plugins/double_trouble_pose.asi')
+)
+if ($Action -ne 'Status' -and (Get-Process -Name vodka,game_scarlett_master -ErrorAction SilentlyContinue)) {
+    throw 'Close the game before changing the mod state.'
 }
-if (!$Vodka) {throw 'Informe -Vodka ou defina VODKA_DIR.'}
-$packs=@((Get-Content -LiteralPath (Join-Path $Mods 'vicerpf/mods.json') -Raw | ConvertFrom-Json).mods)
-if ($packs.Count -ne 1 -or $packs[0].name -ne 'double-trouble') {
-    throw 'Pasta compartilhada ou pacote diferente. Use o gerenciador do ViceRPF para preservar os outros mods.'
-}
-$scriptPath=Join-Path $Vodka 'scripts/double_trouble.luau'
-$loader=Join-Path $Mods 'vicerpf_mods.dll'
-$pose=Join-Path $Vodka 'plugins/double_trouble_pose.asi'
-$files=@($scriptPath,$pose,$loader)
-if ($Acao -eq 'ativar') {$files=@($loader,$pose,$scriptPath)}
-if ($Acao -ne 'status' -and (Get-Process -Name vodka,game_scarlett_master -ErrorAction SilentlyContinue)) {
-    throw 'Feche o jogo antes de trocar o estado do Double Trouble.'
-}
-$todo=@()
-if ($Acao -eq 'jogar') {
-    foreach ($file in $files) {
-        if (!(Test-Path -LiteralPath $file -PathType Leaf)) {throw "Mod inativo ou ausente em $file"}
-    }
-    $start=[Diagnostics.ProcessStartInfo]::new()
-    $start.FileName=(Resolve-Path -LiteralPath "$Vodka/vodka.exe").Path
-    $start.WorkingDirectory=Split-Path $start.FileName
-    $start.UseShellExecute=$false
-    $start.CreateNoWindow=$true
-    $game=(Resolve-Path -LiteralPath (Join-Path $config.paths.gameDir 'game_scarlett_master.exe')).Path
-    foreach ($arg in @('run',$game,'--execute','--console',$config.launch.console)) {
-        $start.ArgumentList.Add($arg)
-    }
-    $start.Environment['LARP_MODS_DIR']=(Resolve-Path -LiteralPath $Mods).Path
-    foreach ($key in 'data','cache') {
-        $dir=$config.paths.($key+'Dir')
-        if ($dir) { $start.Environment["LARP_$($key.ToUpperInvariant())_DIR"]=$dir }
-    }
-    if ($config.launch.disableNativeMods -or $start.Environment['LARP_NO_MODS'] -eq '1') {
-        throw 'Mods nativos desativados. Confira as opções do Vodka.'
-    }
-    [Diagnostics.Process]::Start($start).Id
-    return
-}
+
+$changes=@()
 foreach ($path in $files) {
     $active=Test-Path -LiteralPath $path -PathType Leaf
-    $off=Test-Path -LiteralPath "$path.off" -PathType Leaf
-    if ($active -eq $off) {throw "Verifique os arquivos ativo e inativo de $path"}
-    if ($Acao -eq 'status') {
-        [pscustomobject]@{Arquivo=$path;Ativo=$active}
-    } elseif ($active -ne ($Acao -eq 'ativar')) {
-        $todo+=@{From=if($active){$path}else{"$path.off"};To=if($active){"$path.off"}else{$path}}
+    $disabled=Test-Path -LiteralPath "$path.off" -PathType Leaf
+    if ($Action -eq 'Status') {
+        $state=if($active -and $disabled){'Conflict'}elseif($active){'Enabled'}elseif($disabled){'Disabled'}else{'Missing'}
+        [pscustomobject]@{File=$path;State=$state}
+        continue
     }
+    if ($active -eq $disabled) { throw "Expected either the enabled or disabled file for $path." }
+    if ($active -eq ($Action -eq 'Enable')) { continue }
+    $changes+=if($active){@{From=$path;To="$path.off"}}else{@{From="$path.off";To=$path}}
 }
-$changed=@()
+$applied=@()
 try {
-    foreach ($file in $todo) {
+    foreach ($file in $changes) {
         Rename-Item -LiteralPath $file.From -NewName (Split-Path $file.To -Leaf)
-        $changed+=$file
+        $applied+=$file
     }
 } catch {
-    foreach ($file in $changed) {
+    foreach ($file in $applied) {
         Rename-Item -LiteralPath $file.To -NewName (Split-Path $file.From -Leaf)
     }
     throw
 }
-if ($Acao -ne 'status') { "Double Trouble | $Acao | $($changed.Count) arquivos alterados" }

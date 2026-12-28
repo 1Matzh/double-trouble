@@ -1,87 +1,38 @@
 # Double Trouble
 
-Mod experimental para o modo história de GTA VI 1.0.2.1 no Windows. A configuração testada usa Vodka, VISE 0.9.0 e ViceRPF 0.3.4. [Vodka](https://github.com/skuza-oss/vodka) · [VISE](https://github.com/letilav0/VISE/releases/tag/v0.9.0) · [ViceRPF](https://github.com/0x000NULL/vicerpf).
+An experimental story-mode mod for GTA VI 1.0.2.1 on Windows. It runs on VISE 1.1.0 with the Luau and HUD overlay features enabled. [VISE 1.1.0](https://github.com/letilav0/VISE/releases/tag/v1.1.0)
 
-O script **0.6.0-dev** usa o catálogo 0.5.9. O slot Dual Wield de curtas prepara a definição da arma curta no outro slot. Se o jogo reutilizar um modelo anterior, o complemento solicita outro objeto para o mesmo item do armeiro. O espelhamento aguarda o modelo correspondente. Essa atualização automática e os dados exibidos na roda ainda precisam de validação em jogo. A mão esquerda acompanha a pose da direita enquanto está livre.
+## Use
 
-| Opção | Parceira compatível | Slots |
-| --- | --- | --- |
-| Dual Wield - Curtas | Girardi ES9 e outras curtas em teste | 2 e 3 |
-| Dual Wield - Longas | Girardi Super400 | 9 e 10 |
+1. Open the weapon wheel and highlight a normal shortarm.
+2. Hold **V** for about half a second in the main wheel.
+3. Close the wheel to draw the shortarm normally. Repeat these steps on the same weapon to turn the mode off.
 
-Na dupla de curtas, o complemento espelha a pose da direita para a esquerda em 19 pares do braço e da mão, 24 pares do ombro e das costas e até 73 pares auxiliares de deformação, conforme o esqueleto. O script suspende a pose quando a mão está ocupada, quando uma interação assume o braço ou quando a arma troca de lado. O disparo é controlado pela arma principal. A empunhadura esquerda das demais curtas parte da calibração da ES9. Consulte o [registro dos testes](docs/TESTES.md) antes de jogar.
+The second weapon is a temporary visual copy. The game still manages the original weapon, its ammo and the normal wheel selection. The left hand mirrors the current right-hand pose while free. Item interactions temporarily hide the copy. This version does not add independent left-hand firing or reloading.
 
-**Faça backup dos saves antes de instalar.** A inclusão é manual. Depois de escolher **Adicionar opções ao armeiro** no menu **F3**, o próximo salvamento da história pode registrar o desbloqueio pelo VISE. O jogo também pode salvar itens no inventário. Desativar o mod não apaga esses dados.
+On eligible shortarms in the main wheel, the game’s prompt strip shows **Equip Dual Wield** or **Unequip Dual Wield** beside **Drop**. Hold the physical **V** key to select the command. The stock key bindings and weapon icons stay in place.
 
-## Preparar o ambiente
+Each shortarm instance has its own Dual Wield setting during the session. Two weapons of the same model can have different settings. The settings reset when the mod unloads, the player dies or a loading transition clears the active character. The mod creates no inventory entries or save data. Saves made with an older armory-based build may already contain its items. Use a save from before that build when removing the legacy catalog, or keep a backup of that save and the old catalog. This version leaves those saves alone.
 
-O repositório contém código, testes e documentação. Os arquivos do jogo, os programas externos e as imagens do catálogo são preparados localmente.
+Press **F3** for the skeleton, joint measurements and logging. The mod UI and logs are in English.
 
-Use MSVC x64 com suporte a C++20, Windows SDK, PowerShell 7 e Python 3.12 na raiz do projeto. Instale o VISE com o plugin Luau no Vodka. Organize as dependências locais da seguinte forma.
+## Install
 
-| Caminho | Conteúdo |
-| --- | --- |
-| `.dev/bin/` | `luau.exe` e `luau-compile.exe` |
-| `.dev/VISE-HEAD/` | Código-fonte do VISE com o SDK em `sdk/include/vise.hpp`, `scripts/validate-luau-scripts.py` e `docs/luau-cookbook.md` |
-| `.dev/openrage-0.2.0-windows-x64/` | OpenRage CLI 0.2.0 |
-| `.dev/vr/` | Pacote Windows x64 do ViceRPF, com um único `vicerpf.exe` e o carregador |
+With the game closed, copy `scripts/double_trouble.luau` and `plugins/double_trouble_pose.asi` from the build ZIP into the matching directories beside the runner executable. For a local build, copy the script from this repository and the plugin from `dist/`. Disable the standalone Double Trouble ViceRPF catalog from older versions. No catalog or game archive is required.
 
-Ajuste os caminhos para a instalação local.
+Set `VODKA_DIR` to use `./double-trouble.ps1 -Action Status`, `-Action Disable` or `-Action Enable` with the game closed. The utility manages only the mod script and plugin.
+
+## Build
+
+Use PowerShell 7, Python 3, MSVC x64 with C++20 and the Windows SDK. Put `luau.exe` and `luau-compile.exe` in `.dev/bin/` and the VISE source tree with its SDK and script validator in `.dev/VISE-HEAD/`.
 
 ```powershell
-$game = 'D:\Jogos\GTA6'
-$env:VODKA_DIR = 'D:\Jogos\Vodka'
+$env:VODKA_DIR = 'D:\Games\Vodka'
 ./build.ps1
 ```
 
-O build compila o script, verifica as chamadas ao VISE usando o perfil `profiles/natives.1.0.2.1.json` do Vodka e executa os testes simulados. Os testes nativos verificam a reflexão antes de gerar `dist/double_trouble_pose.asi`. O ZIP em `dist/` contém os fontes. Ele não é um pacote pronto para arrastar para o jogo.
+The build checks the Luau calls against the runner's native profile, runs the wheel and pose tests, and bundles the installable files in `dist/`. See [Testing](docs/TESTING.md) for coverage and the in-game checks.
 
-## Gerar e instalar os recursos
+## License
 
-Feche o jogo. Use uma pasta de mods dedicada ao Double Trouble. A reconstrução local dos arquivos requer espaço adicional em disco. Verifique o resultado de cada comando antes de continuar.
-
-```powershell
-python tools/build_catalog.py $game
-./tools/build_icons.ps1 -Game $game
-
-$vr = (Get-ChildItem .dev/vr -Filter vicerpf.exe -Recurse).FullName
-$mods = Join-Path $PWD 'runtime-vodka/mods'
-$src = '.dev/armory-059/double-trouble'
-& $vr mod install $game $src --mods $mods
-& $vr mod loader --mods $mods
-./tools/verify_armory.ps1 -Game $game -Mods $mods
-```
-
-Após a verificação dos cinco arquivos, copie o complemento, o script e os dois ícones. Esses comandos atualizam os arquivos do Double Trouble na instalação indicada.
-
-```powershell
-$scripts = Join-Path $env:VODKA_DIR 'scripts'
-$icons = Join-Path $scripts 'double_trouble_icons'
-New-Item -ItemType Directory -Force $icons | Out-Null
-Copy-Item .dev/icons059/362C337E.png,.dev/icons059/A4C51AAE.png $icons
-Copy-Item dist/double_trouble_pose.asi (Join-Path $env:VODKA_DIR 'plugins')
-Copy-Item scripts/double_trouble.luau $scripts
-```
-
-Configure a pasta adicional de mods do Vodka com o caminho absoluto de `runtime-vodka/mods`. O Vodka 0.7.7 rejeita caminhos que contenham uma pasta chamada exatamente `runtime`.
-
-1. Abra o jogo pelo botão **Jogar** e carregue o save de teste.
-2. Com o personagem livre e os menus fechados, abra **F3** e escolha **Adicionar opções ao armeiro**. Use as setas e Enter, ou o direcional e X no DualSense. O pedido inclui curtas e longas sem equipá-las.
-3. Abra o armeiro, escolha uma arma curta em um slot e Dual Wield – Curtas no outro. Selecione a dupla pela roda. Salve no espaço de teste para guardar a alteração.
-
-O mod não entrega itens automaticamente após morte ou carregamento. Se uma opção sumir, use novamente a opção de inclusão do menu **F3**. Uma entrega aceita fica bloqueada contra repetição para aquele inventário até morrer ou recarregar. Itens guardados podem aparecer com quantidade zero, então evite pedir de novo quando as duas opções já estiverem disponíveis.
-Use a roda normal para alternar. O arquivo `vise.log` do Vodka registra os eventos com a marca `[Double Trouble]`.
-
-O complemento C++ usa a pose direita da avaliação atual e reflete os canais exclusivos da esquerda na avaliação normal, na avaliação rápida, após a árvore de animação e antes e depois da simulação de roupa. O log `DTpasses` mostra quais etapas receberam a pose. Use o menu **F3** para comparar com o espelhamento desligado, exibir o esqueleto e os dedos, medir os braços em centímetros ou gravar 12 segundos de diagnóstico. [Testes do espelhamento em cada etapa](docs/TESTES.md#espelhamento-nas-etapas-de-pose-e-roupa).
-
-### Iniciar diretamente pelo executável
-
-Se o VISE registrar `missing in catalog_sp` após a atualização, confira `runtime-vodka/mods/vicerpf_mods.log`. A data deve corresponder à partida e os redirecionamentos devem abrir sem erro. No PowerShell 7, use `./double-trouble.ps1 jogar` para passar o caminho absoluto do catálogo diretamente ao processo do Vodka. O comando usa os caminhos de jogo, dados e cache e o modelo de console do launcher. Outras preferências exclusivas da interface podem diferir. Evite uma pasta de mods na unidade G: quando o jogo também usar essa letra internamente.
-
-## Desativar e reativar
-
-Com o jogo fechado e a variável `VODKA_DIR` configurada, use `./double-trouble.ps1 status`, `./double-trouble.ps1 desativar` ou `./double-trouble.ps1 ativar`. O utilitário alterna o script, o complemento de pose e o carregador da pasta dedicada. Se a pasta for compartilhada, gerencie os pacotes pelo ViceRPF.
-
-## Licença
-
-[GPL-3.0-or-later](LICENSE). O SDK do VISE tem [licença MIT](LICENSE-VISE.txt).
+[GPL-3.0-or-later](LICENSE). The VISE SDK is [MIT-licensed](LICENSE-VISE.txt).
