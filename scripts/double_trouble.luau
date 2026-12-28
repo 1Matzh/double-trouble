@@ -168,8 +168,16 @@ local holdSeconds=.5
 local footerEvent="double_trouble:wheel:footer"
 local footerCommand=0
 
+local function previewEnabled(candidate)
+    local choice=wheel.choice
+    if choice and choice.instance==candidate.instance and choice.id==candidate.id then
+        return choice.enabled
+    end
+    return mode.enabled[candidate.instance]==candidate.id
+end
+
 local function showWheelCommand(candidate)
-    local command=if not candidate then 0 elseif mode.enabled[candidate.instance]==candidate.id then 2 else 1
+    local command=if not candidate then 0 elseif previewEnabled(candidate) then 2 else 1
     if command~=footerCommand then
         footerCommand=command
         emit(footerEvent,command)
@@ -207,7 +215,7 @@ local function updateWheel(ped,selected,instance,dt,blocked)
             local matches=instance==choice.instance and selected==choice.id
             wheel.confirmTime=if matches then wheel.confirmTime+dt else 0
             if wheel.confirmTime>=.15 then
-                local enabled=mode.enabled[instance]~=selected
+                local enabled=choice.enabled
                 mode.enabled[instance]=if enabled then selected else nil
                 if not enabled then releaseReplica() end
                 log(string.format("Dual Wield %s for %08X",enabled and "enabled" or "disabled",selected))
@@ -252,7 +260,6 @@ local function updateWheel(ped,selected,instance,dt,blocked)
         wheel.focus=if first and first.instance==instance then 1 elseif second and second.instance==instance then 2 else 0
     end
     local candidate=if wheel.items then nil else wheel.slots[wheel.focus]
-    showWheelCommand(candidate)
     if held and candidate then call("PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,cameraAction,true) end
     if not held then
         wheel.latched,wheel.holding,wheel.progress=false,nil,0
@@ -260,11 +267,15 @@ local function updateWheel(ped,selected,instance,dt,blocked)
         if wheel.holding~=candidate.instance then wheel.holding,wheel.progress=candidate.instance,0 end
         wheel.progress=math.min(holdSeconds,wheel.progress+dt)
         if wheel.progress>=holdSeconds then
-            wheel.choice,wheel.latched=candidate,true
+            local enabled=not previewEnabled(candidate)
+            wheel.choice=if enabled~=(mode.enabled[candidate.instance]==candidate.id)
+                then {id=candidate.id,instance=candidate.instance,enabled=enabled} else nil
+            wheel.latched=true
         end
     elseif not candidate then
         wheel.holding,wheel.progress=nil,0
     end
+    showWheelCommand(candidate)
 end
 
 local menu={open=false,row=1}

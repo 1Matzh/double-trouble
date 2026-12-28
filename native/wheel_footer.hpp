@@ -26,11 +26,14 @@ public:
         const uint8_t init[] = {0x56,0x48,0x83,0xec,0x20,0xc4,0xe2,0x79,0x18,0x05};
         const uint8_t remove[] = {0x48,0x81,0xec,0xa8,0x00,0x00,0x00,0xc5,0x79,0x7f};
         const uint8_t resolve[] = {0x56,0x57,0x53,0x44,0x0f,0xb6,0xc2,0x41,0xc1,0xe0,0x04};
+        const uint8_t glyphDevice[] = {0x8a,0x15,0x8f,0xb7,0x05,0x0a};
         if (std::memcmp(image+managerRva,manager,sizeof manager) ||
             std::memcmp(image+submitRva,submit,sizeof submit) ||
             std::memcmp(image+initRva,init,sizeof init) ||
             std::memcmp(image+removeRva,remove,sizeof remove) ||
-            std::memcmp(image+resolveRva,resolve,sizeof resolve))
+            std::memcmp(image+resolveRva,resolve,sizeof resolve) ||
+            std::memcmp(image+0xb1eb80,glyphDevice,sizeof glyphDevice) ||
+            read<uint32_t>(image,0x6191240+viewAction*4)!=0x7f8d09b8)
             return false;
         image_=image;
         return true;
@@ -78,6 +81,9 @@ private:
     static constexpr uintptr_t initRva=0x1bd110;
     static constexpr uintptr_t removeRva=0x6fc300;
     static constexpr uintptr_t resolveRva=0x8e8930;
+    static constexpr uintptr_t glyphDeviceRva=0xab7a315;
+    static constexpr uint16_t viewAction=1; // INPUT_NEXT_CAMERA, mapped to V in Vodka.
+    static constexpr uint8_t holdStyle=1;
     static constexpr uint32_t category=0xd724b7e3;
     static constexpr size_t rowSize=0x2f8;
     static constexpr unsigned maxVisiblePrompts=12;
@@ -143,7 +149,8 @@ private:
             return command ? Update::full : Update::idle;
         }
 
-        const char* text=command==2 ? "Unequip Dual Wield  [Hold V]" : "Equip Dual Wield  [Hold V]";
+        const char* text=command==2 ? "Unequip Dual Wield" : "Equip Dual Wield";
+        const auto device=read<uint8_t>(image_,glyphDeviceRva);
         if (drop) {
             const auto priority=read<int32_t>(drop,0x2e8);
             // Lower values come first. Use the next priority so the prompt sits beside Drop.
@@ -151,14 +158,19 @@ private:
             dropAnchorFound_.store(true,std::memory_order_relaxed);
         }
         if (!own || read<uint8_t>(own,0x2f2)!=1 || read<int32_t>(own,0x2e8)!=order_ ||
+            read<uint8_t>(own,0x2c2)!=device ||
             std::strcmp(reinterpret_cast<const char*>(own),text)!=0) {
             alignas(16) uint8_t descriptor[0x98]{};
             function<void(void*)>(initRva)(descriptor);
             write(descriptor,0x00,&cookie_);
             write(descriptor,0x08,category);
+            write(descriptor,0x0c,holdStyle);
             // The native registrar copies this borrowed UTF-8 label before returning.
             write(descriptor,0x38,text);
             write(descriptor,0x40,static_cast<uint16_t>(std::strlen(text)));
+            write(descriptor,0x6c,viewAction);
+            write(descriptor,0x6e,device);
+            write<uint32_t>(descriptor,0x84,1);
             write(descriptor,0x88,order_);
             function<void(void*,void*,const void*)>(submitRva)(collection,descriptor,&cookie_);
             write<uint8_t>(collection,0x34,1); // Rebuild the native PromptRegistry list.

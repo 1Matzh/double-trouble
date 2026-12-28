@@ -2,7 +2,7 @@
 
 ## 0.7.0-dev weapon wheel
 
-The Luau fixture covers the two footer labels, changing the highlight, releasing V early, toggling the current shortarm, and confirming the new weapon after the wheel closes. It checks that the footer command clears when entering the Items tab or Customize, closing the wheel, or unloading the script. It rejects unexpected inventory mutations and verifies that only the replica is attached to the left hand. The C++ tests exercise the mirrored pose without writing to the original right-arm or shared skeleton channels.
+The Luau fixture verifies the immediate command change at the end of the V hold, early release, holding through the toggle, toggling twice with the wheel open, and confirming the selected weapon after the wheel closes. It checks that the footer command clears when entering the Items tab or Customize, closing the wheel, or unloading the script. It rejects unexpected inventory mutations and verifies that only the replica is attached to the left hand. The C++ tests exercise the mirrored pose without writing to the original right-arm or shared skeleton channels.
 
 The game confirms the selected weapon instance when the wheel closes. The C++ wheel observer forwards the native highlight and Customize state when it recognizes the QuickSelect model. The Luau script uses the cursor and controller inputs as a fallback when the model is unavailable. An in-game test confirmed that **V** equips and unequips Dual Wield with several shortarms.
 
@@ -14,13 +14,13 @@ The live ES9 test confirmed that holding Shift opens Customize within QuickSelec
 
 The wheel's `dropPrompt` is declared in `hud_quick_select/screens/hud_quick_select_host` (`f2a55efb7176944c.zmt`) and the regular weapon subscreen prefab (`60c5368acff02ac6.zmt`). The decoded layouts identify the nodes modified in the previous experiment as the reserve ammunition counter and loot-bag icons. The recovery build restored those elements.
 
-The native prompt layout (`91d30419126428b0.zmt`) binds `SP_PromptStrip` to `PromptRegistry.PromptStrip.Prompts`. Double Trouble uses the game's own registrar to add a separate entry before the strip refreshes. It uses the priority of the stock Drop action when available. The entry has an independent identity and a text label with **Hold V**. The existing Luau input still owns the half-second hold and applies the choice when the weapon wheel closes. The game removes the entry when Luau clears the command.
+The native prompt layout (`91d30419126428b0.zmt`) binds `SP_PromptStrip` to `PromptRegistry.PromptStrip.Prompts`. Double Trouble uses the game's own registrar to add a separate entry before the strip refreshes. It uses the priority of the stock Drop action when available. The game draws the hold button with its active input glyph for `INPUT_NEXT_CAMERA`, mapped to **V** through Vodka's View binding. Luau reads physical **V** and updates the command when the half-second hold completes. The matching weapon's setting is applied when the wheel closes. The game removes the entry when Luau clears the command.
 
 Look for `[DTfooter] native PromptRegistry command hook ready` at startup and the corresponding registration when highlighting a shortarm. The Luau fixture verifies the command state and hold behavior. Check the position and visibility of the text in the running game.
 
 ### In-game checks
 
-- In an original save, place an ES9 and a Klose K17 or Dead Ringer into the normal shortarm slots. Check that the wheel and the ammunition counters are visible. Highlight an eligible weapon with Drop available and check that **Equip Dual Wield  [Hold V]** appears beside it. Hold **V** and close the wheel. Check that the matching weapon appears in both hands. Reopen the wheel and check for **Unequip Dual Wield  [Hold V]** and the stock controls and counters.
+- In an original save, place an ES9 and a Klose K17 or Dead Ringer into the normal shortarm slots. Check that the wheel and the ammunition counters are visible. Highlight an eligible weapon with Drop available and check that **Equip Dual Wield** and the native **V** button appear beside it. Hold **V** and keep the wheel open. The prompt should switch to **Unequip Dual Wield** immediately. Close the wheel on that weapon and check that it appears in both hands.
 - Toggle off with the same input. Equip other weapons normally and confirm that their visibility and selection still work. Hold **V** on one shortarm, then close the wheel on a different slot. The mode should stay as it was.
 - Equip two instances of the same shortarm model. Turn on Dual Wield for one and verify that the other retains its own setting. While Customize is open, **V** should leave the game controls and the Dual Wield settings alone.
 - With the mode active, pick up an object into the left hand. The copy should disappear during the interaction and return when the hand is free.

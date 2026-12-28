@@ -10,7 +10,7 @@ An experimental story-mode mod for GTA VI 1.0.2.1 on Windows. It runs on VISE 1.
 
 The second weapon is a temporary visual copy. The game still manages the original weapon, its ammo and the normal wheel selection. The left hand mirrors the current right-hand pose while free. Item interactions temporarily hide the copy. This version does not add independent left-hand firing or reloading.
 
-On eligible shortarms in the main wheel, the game’s prompt strip shows **Equip Dual Wield** or **Unequip Dual Wield** beside **Drop**. Hold the physical **V** key to select the command. The stock key bindings and weapon icons stay in place.
+On eligible shortarms in the main wheel, the game's prompt strip shows **Equip Dual Wield** or **Unequip Dual Wield** beside **Drop**, with the native hold button for **V**. The command changes as soon as the hold completes. Close the wheel on that weapon to apply the change.
 
 Each shortarm instance has its own Dual Wield setting during the session. Two weapons of the same model can have different settings. The settings reset when the mod unloads, the player dies or a loading transition clears the active character. The mod creates no inventory entries or save data. Saves made with an older armory-based build may already contain its items. Use a save from before that build when removing the legacy catalog, or keep a backup of that save and the old catalog. This version leaves those saves alone.
 
