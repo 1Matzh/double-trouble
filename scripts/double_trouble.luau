@@ -5,7 +5,7 @@ local mirrorEvent="double_trouble:pose"
 local replicaEvent="double_trouble:replica"
 local debugView={mirror=true,bones=false,fingers=false,measure=false,capture=0}
 local wheel={open=false,items=false,progress=0,slots={}}
-local mode={enabled={}}
+local mode={enabled={},grips={}}
 
 local function log(message)
     vise.log("[Double Trouble] "..message)
@@ -32,9 +32,84 @@ end
 
 local leftTag=0xA49BBD43-4294967296
 local rightTag=0xB35ABA83-4294967296
-local leftGrip={0.0998,0.0232,0.0392,-1.1166,-2.4233,-2.4213}
+local fallbackGrip={0.0998,0.0232,0.0392,-1.1166,-2.4233,-2.4213}
+
+local function difference(a,b)
+    return {a[1]-b[1],a[2]-b[2],a[3]-b[3]}
+end
+local function dot(a,b)
+    return a[1]*b[1]+a[2]*b[2]+a[3]*b[3]
+end
+local function axis(point,origin)
+    local d=difference(point,origin)
+    local length=math.sqrt(dot(d,d))
+    if not (length>.8 and length<1.2) then return end
+    return {d[1]/length,d[2]/length,d[3]/length},length
+end
+local function cross(a,b)
+    return {a[2]*b[3]-a[3]*b[2],a[3]*b[1]-a[1]*b[3],a[1]*b[2]-a[2]*b[1]}
+end
+local function mirroredGrip(ped,source)
+    local function hand(x,y,z)
+        return {call("PED::GET_PED_BONE_COORDS","h,i32,v3->v3",ped,rightTag,x,y,z)}
+    end
+    local function weapon(x,y,z)
+        return {call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS","h,v3->v3",source,x,y,z)}
+    end
+    local pivot=hand(0,0,0)
+    local hx,sx=axis(hand(1,0,0),pivot)
+    local hy,sy=axis(hand(0,1,0),pivot)
+    local hz,sz=axis(hand(0,0,1),pivot)
+    if not hx or not hy or not hz or dot(cross(hx,hy),hz)<.99 then return end
+    local origin=weapon(0,0,0)
+    local p=difference(origin,pivot)
+    if not (dot(p,p)<.25^2) then return end
+    -- The right and left bind hands differ by a reflection across local Z.
+    -- The replica keeps the same model, so flip its lateral Y axis as well.
+    local function reflectLocal(v)
+        return {dot(hx,v),dot(hy,v),-dot(hz,v)}
+    end
+    local wx,wy=axis(weapon(1,0,0),origin),axis(weapon(0,-1,0),origin)
+    if not wx or not wy or math.abs(dot(wx,wy))>.01 then return end
+    local off,x,y=reflectLocal(p),reflectLocal(wx),reflectLocal(wy)
+    local z=cross(x,y)
+    -- Attachment rotation order 2 is ZXY. At the singularity use yaw only.
+    local rx=math.asin(math.clamp(y[3],-1,1))
+    local ry,rz=0,math.atan2(x[2],x[1])
+    if math.abs(y[3])<.999999 then
+        ry,rz=math.atan2(-x[3],z[3]),math.atan2(-y[1],y[2])
+    end
+    -- The socket applies the skeleton scale to the local attachment offset.
+    return {off[1]/sx,off[2]/sy,off[3]/sz,rx,ry,rz,xAxis=x,yAxis=y}
+end
+
+local function sameGrip(a,b,distance,minAxisDot)
+    return a and b and distanceSquared(a[1],a[2],a[3],b[1],b[2],b[3])<=distance^2
+        and dot(a.xAxis,b.xAxis)>=minAxisDot and dot(a.yAxis,b.yAxis)>=minAxisDot
+end
+
+local function prepareGrip(ped,source,dt)
+    mode.gripWait-=dt
+    mode.gripIn=(mode.gripIn or 0)-dt
+    if mode.gripIn<=0 then
+        mode.gripIn=.08
+        local grip=mirroredGrip(ped,source)
+        -- The hand and weapon caches can briefly disagree during a draw.
+        -- Resolve a local mount before showing the replica, then retain it.
+        if sameGrip(grip,mode.gripCandidate,.006,.999) then
+            mode.grip=grip
+            mode.grips[mode.instance]=grip
+        end
+        mode.gripCandidate=grip
+    end
+    if mode.gripWait<=0 then mode.grip=mode.grip or fallbackGrip end
+    if mode.grip then
+        mode.gripCandidate,mode.gripIn=nil,nil
+    end
+end
 
 local function pauseReplica()
+    mode.gripCandidate,mode.gripIn=nil,nil
     if not mode.showing then return end
     emit(mirrorEvent,false)
     emit(replicaEvent,3)
@@ -44,12 +119,15 @@ end
 local function releaseReplica()
     pauseReplica()
     if mode.source then emit(replicaEvent,0) end
-    mode.source,mode.replica,mode.attachBone,mode.retry=nil,nil,nil,nil
+    mode.source,mode.instance,mode.replica,mode.attachBone,mode.retry=nil,nil,nil,nil,nil
+    mode.grip,mode.gripWait=nil,nil
 end
 
 vise.events.on("double_trouble:replica:ready",function(hex)
     if not mode.source or type(hex)~="string" or #hex~=32 or not string.match(hex,"^%x+$") then return end
-    mode.replica=string.gsub(hex,"..",function(byte) return string.char(tonumber(byte,16)) end)
+    local replica=string.gsub(hex,"..",function(byte) return string.char(tonumber(byte,16)) end)
+    if mode.replica~=replica then mode.attachBone=nil end
+    mode.replica=replica
 end)
 
 local function availableHands(ped,source)
@@ -78,11 +156,16 @@ local function updateReplica(ped,selected,instance,dt)
     if wheel.open or not debugView.mirror then pauseReplica() return end
     local source=weaponAt(ped,0)
     if weaponType(source)~=selected then releaseReplica() return end
-    if mode.source~=source then releaseReplica() mode.source=source end
+    if mode.source~=source or mode.instance~=instance then
+        releaseReplica()
+        mode.source,mode.instance,mode.gripWait=source,instance,.24
+        mode.grip=mode.grips[instance]
+    end
     local leftBone=availableHands(ped,source)
     if not leftBone then pauseReplica() return end
+    if not mode.grip then prepareGrip(ped,source,dt) end
     if not exists(mode.replica) then
-        pauseReplica()
+        if mode.showing then pauseReplica() end
         mode.retry=(mode.retry or 0)-dt
         if mode.retry<=0 then
             mode.retry=.25
@@ -90,11 +173,16 @@ local function updateReplica(ped,selected,instance,dt)
         end
         return
     end
+    local grip=mode.grip
+    if not grip then return end
     if mode.attachBone~=leftBone or not call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",mode.replica,ped) then
+        -- The native attachment owns the world transform from this point on.
         call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",mode.replica,ped,leftBone,
-            leftGrip[1],leftGrip[2],leftGrip[3],leftGrip[4],leftGrip[5],leftGrip[6],false,false,false,true,2)
+            grip[1],grip[2],grip[3],grip[4],grip[5],grip[6],false,false,false,true,2)
         if not call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",mode.replica,ped) then pauseReplica() return end
         mode.attachBone=leftBone
+        vise.log(string.format("[DTgrip] weapon=%08X fixed %s hand mount xyz=%.4f,%.4f,%.4f radians=%.4f,%.4f,%.4f",
+            selected,if grip==fallbackGrip then "fallback" else "reflected",grip[1],grip[2],grip[3],grip[4],grip[5],grip[6]))
     end
     if not mode.showing then
         emit(replicaEvent,2)
@@ -221,7 +309,10 @@ local function updateWheel(ped,selected,instance,dt,blocked)
             if wheel.confirmTime>=.15 then
                 local enabled=choice.enabled
                 mode.enabled[instance]=if enabled then selected else nil
-                if not enabled then releaseReplica() end
+                if not enabled then
+                    mode.grips[instance]=nil
+                    releaseReplica()
+                end
                 log(string.format("Dual Wield %s for %08X",enabled and "enabled" or "disabled",selected))
                 wheel.commit=nil
             elseif wheel.commitTime<=0 then wheel.commit=nil end
@@ -546,6 +637,7 @@ vise.on_tick(function(dt)
         hideWheelCommand()
         releaseReplica()
         table.clear(mode.enabled)
+        table.clear(mode.grips)
         lastPed,wheel.commit,wheel.choice,wheel.scan=nil,nil,nil,0
         return
     end
@@ -553,6 +645,7 @@ vise.on_tick(function(dt)
         hideWheelCommand()
         releaseReplica()
         table.clear(mode.enabled)
+        table.clear(mode.grips)
         wheel.commit,wheel.choice,wheel.scan=nil,nil,0
     end
     lastPed=ped

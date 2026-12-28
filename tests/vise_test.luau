@@ -11,6 +11,13 @@ local footerLabel
 local footerProgress=0
 local footerLabels={"Equip Dual Wield","Unequip Dual Wield"}
 local builds,deletes,pauses=0,0,0
+local attachmentCount,gripReads,lastGrip=0,0,nil
+local invalidGrip=false
+local nativeGrips={
+    [source]={.094,.022,-.037,-1.1166,.7183,.7203},
+    [ordinary]={.077,-.008,-.051,-.89,-.15,.24},
+    [secondPistol]={.095,.019,-.035,-1.11,.71,.73},
+}
 local now=0
 local function runEvent(name,value)
     assert(events[name],name)(value)
@@ -24,6 +31,24 @@ local function isClone(h) return h==actualClone end
 local function drawnWeapon()
     if selected==deadringer then return ordinary end
     if selected==k17 then return if secondInstance and selectedInstance==secondInstance then secondPistol else source end
+end
+
+local handScale=.942
+local function world(x,y,z) return 600-y,310+x,24+z end
+local function nativeWeaponPoint(h,x,y,z)
+    local t=assert(nativeGrips[h])
+    local rx,ry,rz=t[4],t[5],t[6]
+    x,z=x*math.cos(ry)+z*math.sin(ry),z*math.cos(ry)-x*math.sin(ry)
+    y,z=y*math.cos(rx)-z*math.sin(rx),y*math.sin(rx)+z*math.cos(rx)
+    x,y=x*math.cos(rz)-y*math.sin(rz),x*math.sin(rz)+y*math.cos(rz)
+    return world(t[1]*handScale+x+(if invalidGrip then .4 else 0),t[2]*handScale+y,t[3]*handScale+z)
+end
+local function assertGrip(h)
+    local t=assert(nativeGrips[h])
+    assert(math.abs(lastGrip[1]-t[1])<1e-5 and math.abs(lastGrip[2]-t[2])<1e-5
+        and math.abs(lastGrip[3]+t[3])<1e-5, "The replica needs the selected weapon's mirrored local offset")
+    assert(math.abs(lastGrip[4]-t[4])<1e-5 and math.abs(math.cos(lastGrip[5]-t[5])+1)<1e-5
+        and math.abs(math.cos(lastGrip[6]-t[6])+1)<1e-5, "The model needs a proper mirrored orientation")
 end
 
 local vise
@@ -84,7 +109,7 @@ vise={
     native={
         available=function() return true end,
         handle_valid=function(h) return h~=nil and h~=false end,
-        call=function(name,_,a,b,c)
+        call=function(name,_,a,b,c,...)
             if name=="PLAYER::PLAYER_PED_ID" then return ped end
             if name=="PED::IS_PED_DEAD_OR_DYING" then return closed end
             if name=="CAMERA::IS_SCREEN_FADED_OUT" then return false end
@@ -113,9 +138,25 @@ vise={
             if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND" then return offhand or (if attached then actualClone else nil) end
             if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return drawnWeapon() end
             if name=="PED::GET_PED_BONE_INDEX" then return if b==0xA49BBD43-4294967296 then 10 else 20 end
+            if name=="PED::GET_PED_BONE_COORDS" then
+                assert(a==ped and b==0xB35ABA83-4294967296)
+                local y,z=...
+                return world(c*handScale,y*handScale,z*handScale)
+            end
+            if name=="ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS" then
+                gripReads+=1
+                return nativeWeaponPoint(a,b,c,...)
+            end
             if name=="ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY" then assert(isClone(a) and b==ped) return attached end
             if name=="ENTITY::SET_ENTITY_VISIBLE" then assert(isClone(a) and b==true and visible) return end
-            if name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then assert(isClone(a) and b==ped and c==10) attached=true return end
+            if name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then
+                assert(isClone(a) and b==ped and c==10)
+                lastGrip={...}
+                assert(lastGrip[11]==2)
+                attached=true
+                attachmentCount+=1
+                return
+            end
             if name=="PAD::DISABLE_CONTROL_ACTION" then return end
             error("Unexpected native or stock inventory mutation: "..name)
         end,
@@ -179,6 +220,14 @@ assert(builds==0)
 wheel(false)
 step(12)
 assert(builds==1 and visible and mirror)
+assertGrip(source)
+local stableCount,stableReads=attachmentCount,gripReads
+local savedGrip=nativeGrips[source]
+nativeGrips[source]={.122,.056,-.019,-.66,.38,.61}
+step(16)
+assert(gripReads==stableReads and attachmentCount==stableCount and visible and mirror,
+    "A changed native pose must not resample or move the attached replica")
+nativeGrips[source]=savedGrip
 
 offhand,task=apple,true
 step(2)
@@ -186,6 +235,11 @@ assert(not mirror and not visible and deletes==0)
 offhand,task=nil,false
 step(2)
 assert(mirror and visible and builds==1)
+assert(gripReads==stableReads and attachmentCount==stableCount, "Resuming an attached replica must keep its fixed mount")
+attached=false
+step(2)
+assert(gripReads==stableReads and attachmentCount==stableCount+1, "A lost attachment must reuse the mount")
+assertGrip(source)
 wheel(true,.413,.225)
 assert(not mirror and not visible)
 assert(footerLabel=="Unequip Dual Wield")
@@ -203,9 +257,15 @@ assert(builds==1, "A different closed-wheel selection must discard the hold")
 wheel(true,.559,.331)
 hold(12)
 selected,slot2,slot3=deadringer,k17,0
+invalidGrip=true
 wheel(false)
 step(12)
 assert(builds==2 and mirror and visible)
+assert(math.abs(lastGrip[1]-.0998)<1e-5, "The first draw must still appear if the native sample is unavailable")
+stableCount,stableReads=attachmentCount,gripReads
+invalidGrip=false
+step(8)
+assert(gripReads==stableReads and attachmentCount==stableCount, "A visible fallback must stay fixed for that draw")
 selected=knife
 step(2)
 assert(not mirror and not visible and deletes==2)
@@ -229,6 +289,7 @@ assert(builds==2, "A legacy selection must never create a replica")
 selected=deadringer
 step(12)
 assert(builds==3 and mirror)
+assertGrip(ordinary)
 closed=true
 step(2)
 closed=false
@@ -270,9 +331,13 @@ hold(12)
 wheel(false)
 step(12)
 assert(builds==5 and mirror, "Native highlight takes precedence over mouse coordinates")
+assertGrip(secondPistol)
+stableReads=gripReads
 selectedInstance=firstInstance
 step(12)
 assert(builds==6 and mirror, "Both instances can be enabled independently")
+assert(gripReads==stableReads, "Redrawing an instance must reuse its calibrated mount")
+assertGrip(source)
 wheel(true,.413,.225)
 hold(12)
 wheel(false)
@@ -285,4 +350,4 @@ wheel(true,.559,.331)
 assert(footerLabel)
 unload()
 assert(not footerLabel)
-print("VISE mock OK: native footer label states, weapon instance settings, interaction pause, death and no inventory mutation")
+print("VISE mock OK: native footer states, per-instance grips and settings, interaction pause, death and no inventory mutation")
