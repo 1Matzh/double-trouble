@@ -7,6 +7,91 @@
 #include <iterator>
 using namespace dt;
 static Scratch s;
+static void swingTests(){
+    static Scratch rig{};
+    constexpr int chest=1,count=2+2*pairs;
+    Map map{};
+    Record records[count]{};
+    float frame[count*12]{};
+    for(int i=0;i<count;i++){
+        rig.slot[i]=i;
+        rig.bones[i]={{{0,0,0,1},{},{1,1,1,1}},i-1};
+        records[i]={uint16_t(i*12+4),uint16_t(i*12),uint16_t(i*12+8),{}};
+    }
+    rig.bones[chest].rest.p.z=.12f;
+    for(int j=0;j<pairs;j++){
+        const int right=j+2,left=right+pairs;
+        map.right[j]=right;
+        map.left[j]=left;
+        if(!j){
+            rig.bones[left].parent=chest;
+            rig.bones[right].rest.p.x=.10f;
+            rig.bones[left].rest.p.x=-.10f;
+        }else if(j==1){
+            rig.bones[right].rest.p.x=.08f;
+            rig.bones[left].rest.p.x=-.08f;
+        }else if(j==2 || j==3){
+            rig.bones[right].rest.p.z=rig.bones[left].rest.p.z=-.26f;
+        }
+    }
+    for(int i=0;i<count;i++)std::memcpy(frame+i*12,&rig.bones[i].rest,sizeof(Tr));
+    const int right=map.right[1],left=map.left[1];
+    auto put=[&](int bone,V q){std::memcpy(frame+records[bone].rot,&q,sizeof q);};
+    auto rotation=[&](int bone){return channel(frame,records[bone].rot,{});};
+    const auto pitch=[](V q){return 2*std::atan2(q.x,q.w);};
+    constexpr V elbowPose{0,.38f,0,.9249865f},grip{0,0,.16f,.9871170f};
+    put(map.right[2],elbowPose);
+    put(map.right[3],grip);
+
+    for(int fps:{30,60,144}){
+        ArmSwing swing;
+        float phase=0,lastLeft=0,lastRight=0;
+        float directionProduct=0,rightEnergy=0,leftEnergy=0;
+        for(int i=0;i<9*fps;i++){
+            const float t=float(i)/fps;
+            const bool moving=t>=.5f && t<8.f;
+            // Continuous motion with walk -> run -> walk frequency changes.
+            const float run=std::clamp(t-2.5f,0.f,1.f)*std::clamp(6.f-t,0.f,1.f);
+            const float amplitude=(.20f+run*.15f)*std::clamp((t-.5f)*5,0.f,1.f)
+                                  *std::clamp((8.f-t)*5,0.f,1.f);
+            const float rightPitch=.24f+amplitude*std::sin(phase);
+            if(moving)phase+=(7.5f+run*5)/fps;
+            const V rightPose{std::sin(rightPitch*.5f),0,0,std::cos(rightPitch*.5f)};
+            put(right,rightPose);
+            assert(!mirrorStagePose(rig,map,count,frame,records,count,std::size(frame)));
+            const Gait gait=moving?Gait::stride:Gait::rest;
+            const uint64_t now=1000+uint64_t(1000*i/fps);
+            const V leftElbow=rig.local[map.left[2]].q,leftGrip=rig.local[map.left[3]].q;
+            applyOppositeSwing(rig,map,swing,gait,now,true,records);
+            writeStagePose(rig,count,frame,records,count,std::size(frame));
+            const V nativeRight=rotation(right),mirroredElbow=rotation(map.left[2]),mirroredGrip=rotation(map.left[3]);
+            assert(!std::memcmp(&nativeRight,&rightPose,sizeof(V)));
+            assert(!std::memcmp(&leftElbow,&mirroredElbow,sizeof(V)));
+            assert(!std::memcmp(&leftGrip,&mirroredGrip,sizeof(V)));
+            const float leftPitch=pitch(rotation(left));
+            if(t>.85f && t<7.7f){
+                const float dr=rightPitch-lastRight,dl=leftPitch-lastLeft;
+                directionProduct+=dr*dl;
+                rightEnergy+=dr*dr;
+                leftEnergy+=dl*dl;
+                assert(std::abs(dl)*fps<8.f);
+            }
+            if(t>.8f && t<7.7f){
+                // Later jobs receive the same swing without advancing it.
+                assert(!mirrorStagePose(rig,map,count,frame,records,count,std::size(frame)));
+                applyOppositeSwing(rig,map,swing,gait,now,false,records);
+                assert(std::abs(pitch(rig.local[left].q)-leftPitch)<1e-5f);
+            }
+            lastLeft=leftPitch;
+            lastRight=rightPitch;
+        }
+        assert(directionProduct/std::sqrt(rightEnergy*leftEnergy)<-.93f);
+        assert(std::abs(lastLeft-lastRight)<1e-5f);
+        assert(!applyOppositeSwing(rig,map,swing,Gait::off,12000,false,records) && !swing.time);
+    }
+    puts("Walk and run use opposing live arm swing with stable transitions and an unchanged right arm and grip");
+}
+
 static void shoulderTests(){
     static Scratch rig{};
     Map map{};
@@ -165,6 +250,7 @@ int main(){
     assert(!footer.setCommand("4294967296"));
     puts("Native footer JSON command states OK");
     shoulderTests();
+    swingTests();
     constexpr int count=39;
     Map m{};
     Record r[count]{};

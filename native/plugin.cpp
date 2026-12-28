@@ -32,7 +32,7 @@ using UiFieldChanged = void(void*);
 vise::Host host{nullptr};
 enum class Stage { pose, fast, expression, clothBefore, clothAfter, count };
 struct StageStats {
-    std::atomic<unsigned> seen{},applied{},skipped{},invalid{},rotations{},rejected{};
+    std::atomic<unsigned> seen{},applied{},skipped{},invalid{},rotations{},rejected{},opposed{};
 };
 StageStats stages[static_cast<unsigned>(Stage::count)];
 struct PoseFrame {
@@ -63,9 +63,11 @@ WheelFooter::Refresh* refreshFooterOriginal;
 const uint8_t* image;
 Scratch work;
 Map mapping;
+ArmSwing armSwing;
 std::mutex poseMutex;
 std::atomic<void*> target{};
 std::atomic<ULONGLONG> deadline{};
+std::atomic<Gait> activeGait{Gait::off};
 std::atomic<uint32_t> activePedId{};
 std::atomic<unsigned> socketQueries{},socketReserved{};
 std::atomic<unsigned> helpers{},unpaired{};
@@ -190,7 +192,7 @@ void findShoulder(vise::NativeHandle ped,Map& out){
     }
     for(int j=0;j<skinParentCount;j++)out.skinParent[j].index=indexOf(ped,skinParents[j]);
 }
-int mirrorFrame(const PoseFrame& frame,Stage stage,StageWrites& writes){
+int mirrorFrame(const PoseFrame& frame,Stage stage,StageWrites& writes,bool& opposed){
     const bool fast=stage==Stage::fast;
     const unsigned groups=read<unsigned>(frame.state,0x14);
     const unsigned posed=read<unsigned>(frame.state,0x1d8);
@@ -224,12 +226,14 @@ int mirrorFrame(const PoseFrame& frame,Stage stage,StageWrites& writes){
     if(!fast && used!=posed)return 16;
     const int result=mirrorStagePose(work,mapping,int(total),frame.channels,frame.records,int(primary),frame.frameFloats);
     if(result)return result;
+    opposed=applyOppositeSwing(work,mapping,armSwing,activeGait.load(),GetTickCount64(),
+                              stage==Stage::pose || fast,frame.records);
     const int nativeRecords=frame.recordCount?frame.recordCount:int(total);
     writes=writeStagePose(work,int(total),frame.channels,frame.records,nativeRecords,frame.frameFloats);
     return 0;
 }
-int checkedMirror(const PoseFrame& frame,Stage stage,StageWrites& writes){
-    __try {return mirrorFrame(frame,stage,writes);}
+int checkedMirror(const PoseFrame& frame,Stage stage,StageWrites& writes,bool& opposed){
+    __try {return mirrorFrame(frame,stage,writes,opposed);}
     __except(EXCEPTION_EXECUTE_HANDLER){return 17;}
 }
 bool activeFor(const void* state){
@@ -247,9 +251,11 @@ void applyStage(const PoseFrame& frame,Stage stage,bool valid){
     const std::lock_guard lock(poseMutex);
     if(!activeFor(frame.state))return;
     StageWrites writes;
-    const int result=checkedMirror(frame,stage,writes);
+    bool opposed=false;
+    const int result=checkedMirror(frame,stage,writes,opposed);
     if(result==0){
         if(writes.rotations || writes.positions || writes.scales)++stats.applied;
+        if(opposed)++stats.opposed;
         stats.rotations+=writes.rotations;
         stats.skipped+=writes.skipped;
         helpers=work.helpers;
@@ -651,6 +657,25 @@ void* resolveState(vise::NativeHandle id,uint32_t& entityId){
         return skeleton(p);
     }__except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
+
+Gait playerGait(vise::NativeHandle ped){
+    auto test=[&](uint64_t hash){
+        vise::NativeCall call;
+        call.push_handle(ped);
+        return host.invoke_native(hash,call)==VISE_OK && call.return_bool();
+    };
+    if(test(0xB68DFF497791C813ull) || // ENTITY::IS_ENTITY_IN_AIR
+       test(0xFF5F4068312543A6ull) || // PED::IS_PED_JUMPING
+       test(0x4A3021953243129Dull) || // PED::_IS_PED_AIMING
+       test(0x739BA6AEDB4EFF39ull) || // PED::IS_PED_RELOADING
+       test(0x32F80E5ECB9E97D7ull))   // PED::IS_PED_SHOOTING
+        return Gait::off;
+    const bool moving=test(0xD464F8E521B3E7B4ull) || // TASK::IS_PED_WALKING
+                      test(0xE890D75D3AD79003ull) || // TASK::IS_PED_RUNNING
+                      test(0xD3F03E97A81BA832ull);   // TASK::IS_PED_SPRINTING
+    return moving?Gait::stride:Gait::rest;
+}
+
 void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     std::string_view mode(payload.data?payload.data:"",payload.len);
     if(mode!="true"){
@@ -675,13 +700,18 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         {
             const std::lock_guard lock(poseMutex);
             mapping=fresh;
+            armSwing={};
             lastState=state;
             lastPed=id;
             target=state;
         }
         enabled=true;
         host.log(VISE_LOG_INFO,"[DTpose] shortarm right -> left, mapped 19 pairs");
+    }else if(GetTickCount64()>=deadline.load()){
+        const std::lock_guard lock(poseMutex);
+        armSwing={};
     }
+    activeGait=playerGait(id);
     activePedId=entityId;
     deadline=GetTickCount64()+200;
 }
@@ -708,12 +738,13 @@ void VISE_CALL tick(void*,double dt){
         const auto done=stage.applied.exchange(0);
         const auto invalid=stage.invalid.exchange(0);
         const auto rejected=stage.rejected.exchange(0);
+        const auto opposed=stage.opposed.exchange(0);
         const auto rotations=stage.rotations.exchange(0);
         const auto skipped=stage.skipped.exchange(0);
         if(!(count || done || invalid || rejected))continue;
         sampled=true;
-        std::snprintf(line,sizeof line,"[DTpasses] stage=%s seen=%u applied=%u rotations=%u skippedTracks=%u invalidFrame=%u rejected=%u",
-                      names[i],count,done,rotations,skipped,invalid,rejected);
+        std::snprintf(line,sizeof line,"[DTpasses] stage=%s seen=%u applied=%u opposed=%u rotations=%u skippedTracks=%u invalidFrame=%u rejected=%u",
+                      names[i],count,done,opposed,rotations,skipped,invalid,rejected);
         host.log(VISE_LOG_INFO,line);
     }
     const auto error=failure.load();

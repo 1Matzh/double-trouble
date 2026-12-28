@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cmath>
 #include <cstdint>
@@ -380,6 +381,88 @@ inline int mirrorStagePose(Scratch& s,const Map& m,int count,const float* frame,
     mirrorShoulder(s,m,primaryBones,normal);
     mirrorDeformation(s,m,primaryBones);
     return 0;
+}
+
+enum class Gait { off, rest, stride };
+
+struct ArmSwing {
+    uint64_t time{};
+    float center{},weight{},correction{};
+
+    void update(float pitch,Gait gait,uint64_t now){
+        if(!time || now<time || now-time>200){
+            *this={now,pitch,0,0};
+            return;
+        }
+        const float dt=float(now-time)*.001f;
+        time=now;
+        constexpr float fullTurn=6.2831853f;
+        const float offset=std::remainder(pitch-center,fullTurn);
+        const bool walking=gait==Gait::stride;
+        // Follow the center of the swing more slowly than a stride. Keep the
+        // same reference as the native graph blends walking into running.
+        const float follow=-std::expm1(-dt/(walking?.75f:.08f));
+        center=std::remainder(center+offset*follow,fullTurn);
+        weight=std::clamp(weight+(walking?1:-1)*dt/.12f,0.f,1.f);
+        // At full weight the reflected angle is center - (pitch - center).
+        // Bound the excursion while the reference catches up to a new stance.
+        correction=-2*weight*std::clamp(offset*(1-follow),-.70f,.70f);
+    }
+};
+
+inline bool applyOppositeSwing(Scratch& s,const Map& m,ArmSwing& swing,Gait gait,
+                               uint64_t now,bool evaluate,const Record* records){
+    if(gait==Gait::off){
+        swing={};
+        return false;
+    }
+    const int left=m.left[1],right=m.right[1],elbow=m.right[2],hand=m.right[3];
+    const int chest=s.bones[m.right[0]].parent;
+    const V axis=s.plane[left];
+    if(evaluate){
+        V chestBind=s.bones[chest].rest.q;
+        auto offsetFrom=[&](int joint,int ancestor,V& offset){
+            while(joint>ancestor && s.bones[joint].parent>=ancestor){
+                const int parent=s.bones[joint].parent;
+                offset=add(offset,turn(s.poseQ[parent],s.local[joint].p));
+                joint=parent;
+            }
+            return joint==ancestor;
+        };
+        V upper{},lower{};
+        if((records[right].rot&0x8000) || !unit(chestBind) ||
+           !offsetFrom(elbow,right,upper) || !offsetFrom(hand,elbow,lower)){
+            swing={};
+            return false;
+        }
+        const V down=turn(inv(chestBind),mul(s.bones[chest].rest.p,-1));
+        const V inPlane=sub(down,mul(axis,dot(down,axis)));
+        // Measure between the elbow and wrist so the swing accounts for the
+        // gun hand even when the native right elbow bends during a stride.
+        const V arm=add(upper,mul(lower,.5f));
+        const float forward=dot(axis,cross(inPlane,arm)),vertical=dot(inPlane,arm);
+        // A nearly lateral upper arm or a missing chest reference has no
+        // reliable forward/back angle.
+        if(!(forward*forward+vertical*vertical>1e-6f) ||
+           !std::isfinite(forward) || !std::isfinite(vertical)){
+            swing={};
+            return false;
+        }
+        swing.update(std::atan2(forward,vertical),gait,now);
+    }
+    if(!swing.time || now<swing.time || now-swing.time>100 || std::fabs(swing.correction)<1e-4f)return false;
+
+    // Rotate the left humerus about its own joint. Its descendants inherit the
+    // swing with their native mirrored bend, twist, grip and offsets intact.
+    const V parent=s.poseQ[s.bones[left].parent];
+    const V localAxis=turn(inv(parent),axis);
+    const float half=.5f*swing.correction;
+    V delta=mul(localAxis,std::sin(half));
+    delta.w=std::cos(half);
+    V rotation=product(delta,s.local[left].q);
+    if(!unit(rotation))return false;
+    s.local[left].q=rotation;
+    return true;
 }
 
 struct StageWrites { unsigned rotations{},positions{},scales{},skipped{}; };
