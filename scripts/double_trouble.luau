@@ -166,7 +166,7 @@ end)
 local cameraAction=vise.joaat("INPUT_NEXT_CAMERA")
 local holdSeconds=.5
 local footerEvent="double_trouble:wheel:footer"
-local footerCommand=0
+local footerState=0
 
 local function previewEnabled(candidate)
     local choice=wheel.choice
@@ -178,9 +178,13 @@ end
 
 local function showWheelCommand(candidate)
     local command=if not candidate then 0 elseif previewEnabled(candidate) then 2 else 1
-    if command~=footerCommand then
-        footerCommand=command
-        emit(footerEvent,command)
+    local percent=if candidate and wheel.holding==candidate.instance
+        then math.round(wheel.progress/holdSeconds*100) else 0
+    -- Keep the command and the meter in the same native UI update.
+    local state=command*1000+percent
+    if state~=footerState then
+        footerState=state
+        emit(footerEvent,state)
     end
 end
 

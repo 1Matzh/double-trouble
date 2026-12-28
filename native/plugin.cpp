@@ -613,9 +613,14 @@ void reportFooter(){
     using Update=WheelFooter::Update;
     static Update lastReport=Update::idle;
     static bool anchorLogged{};
+    static bool meterLogged{};
     if(!anchorLogged && wheelFooter.dropAnchorFound()){
         anchorLogged=true;
         host.log(VISE_LOG_INFO,"[DTfooter] stock Drop action found in the native prompt strip");
+    }
+    if(!meterLogged && wheelFooter.holdMeterFound()){
+        meterLogged=true;
+        host.log(VISE_LOG_INFO,"[DTfooter] native hold meter received Dual Wield progress");
     }
     const auto result=wheelFooter.status();
     if(result==lastReport)return;

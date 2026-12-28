@@ -8,6 +8,7 @@ local offhand,task,keys=nil,false,{}
 local tick,render,unload
 local events,logs,labels={},{},{}
 local footerLabel
+local footerProgress=0
 local footerLabels={"Equip Dual Wield","Unequip Dual Wield"}
 local builds,deletes,pauses=0,0,0
 local now=0
@@ -47,7 +48,9 @@ vise={
         emit=function(name,value)
             if name=="double_trouble:wheel:footer" then
                 assert(type(value)=="number" and value%1==0, "The VISE host event requires a JSON integer")
-                footerLabel=if value==0 then nil else assert(footerLabels[value])
+                footerLabel=if value==0 then nil else assert(footerLabels[math.floor(value/1000)])
+                footerProgress=value%1000
+                assert(footerProgress<=100)
                 return
             end
             if name=="double_trouble:pose" then
@@ -143,8 +146,13 @@ wheel(true,.413,.225)
 render()
 assert(#labels==0, "The weapon wheel must not draw a custom prompt")
 assert(footerLabel=="Equip Dual Wield")
-hold(3)
+keys.V=true
+step(3)
 assert(footerLabel=="Equip Dual Wield", "An incomplete hold must keep the current command")
+assert(footerProgress>0 and footerProgress<100, "The native meter must advance during the hold")
+keys.V=nil
+step(1)
+assert(footerProgress==0, "Releasing early must reset the native meter")
 wheel(false)
 assert(not footerLabel)
 step(12)
@@ -153,10 +161,12 @@ wheel(true,.413,.225)
 keys.V=true
 step(12)
 assert(footerLabel=="Unequip Dual Wield", "The command must change before releasing V")
+assert(footerProgress==100, "The native meter must complete with the command")
 step(12)
 assert(footerLabel=="Unequip Dual Wield", "Keeping V held must not toggle the command again")
 keys.V=nil
 step(1)
+assert(footerProgress==0, "Releasing after completion must reset the native meter")
 hold(12)
 assert(footerLabel=="Equip Dual Wield", "A second hold must undo the pending change")
 wheel(false)
@@ -204,6 +214,7 @@ wheel(true,.413,.225)
 keys.Q="pressed"
 step(1)
 assert(not footerLabel, "The native command must stay off the Items tab")
+assert(footerProgress==0)
 hold(12)
 selected=k17
 wheel(false)

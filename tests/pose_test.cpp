@@ -154,11 +154,14 @@ static void shoulderTests(){
 }
 int main(){
     WheelFooter footer;
-    assert(footer.setCommand("1"));
-    assert(footer.setCommand("2"));
+    assert(footer.setCommand("1000"));
+    assert(footer.setCommand("1050"));
+    assert(footer.setCommand("2100"));
     assert(footer.setCommand("0"));
-    assert(!footer.setCommand("\"2\""));
-    assert(!footer.setCommand("3"));
+    assert(!footer.setCommand("\"2000\""));
+    assert(!footer.setCommand("3000"));
+    assert(!footer.setCommand("2101"));
+    assert(!footer.setCommand("50"));
     assert(!footer.setCommand("4294967296"));
     puts("Native footer JSON command states OK");
     shoulderTests();

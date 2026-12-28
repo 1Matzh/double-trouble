@@ -26,14 +26,19 @@ public:
         const uint8_t init[] = {0x56,0x48,0x83,0xec,0x20,0xc4,0xe2,0x79,0x18,0x05};
         const uint8_t remove[] = {0x48,0x81,0xec,0xa8,0x00,0x00,0x00,0xc5,0x79,0x7f};
         const uint8_t resolve[] = {0x56,0x57,0x53,0x44,0x0f,0xb6,0xc2,0x41,0xc1,0xe0,0x04};
-        const uint8_t glyphDevice[] = {0x8a,0x15,0x8f,0xb7,0x05,0x0a};
+        const uint8_t intern[] = {0x89,0xc8,0x48,0x8b,0x0d,0x27,0x85,0xa9,0x04};
+        const uint8_t iconManager[] = {0x48,0x8b,0x05,0x81,0xc4,0xe7,0x08,0xc3};
+        const uint8_t hasIcon[] = {0x56,0x57,0x53,0x48,0x83,0xec,0x20,0x48,0x89,0xcf};
+        const uint8_t updateIcon[] = {0x56,0x57,0x53,0x48,0x83,0xec,0x20,0x48,0x83,0x3a,0x00};
         if (std::memcmp(image+managerRva,manager,sizeof manager) ||
             std::memcmp(image+submitRva,submit,sizeof submit) ||
             std::memcmp(image+initRva,init,sizeof init) ||
             std::memcmp(image+removeRva,remove,sizeof remove) ||
             std::memcmp(image+resolveRva,resolve,sizeof resolve) ||
-            std::memcmp(image+0xb1eb80,glyphDevice,sizeof glyphDevice) ||
-            read<uint32_t>(image,0x6191240+viewAction*4)!=0x7f8d09b8)
+            std::memcmp(image+internRva,intern,sizeof intern) ||
+            std::memcmp(image+iconManagerRva,iconManager,sizeof iconManager) ||
+            std::memcmp(image+hasIconRva,hasIcon,sizeof hasIcon) ||
+            std::memcmp(image+updateIconRva,updateIcon,sizeof updateIcon))
             return false;
         image_=image;
         return true;
@@ -41,11 +46,12 @@ public:
 
     bool setCommand(std::string_view payload) {
         if (payload.empty()) return false;
-        unsigned command{};
+        unsigned state{};
         const auto end=payload.data()+payload.size();
-        const auto result=std::from_chars(payload.data(),end,command);
-        if (result.ec!=std::errc{} || result.ptr!=end || command>2) return false;
-        desired_.store(command,std::memory_order_relaxed);
+        const auto result=std::from_chars(payload.data(),end,state);
+        if (result.ec!=std::errc{} || result.ptr!=end || state/1000>2 || state%1000>100 ||
+            (state!=0 && state<1000)) return false;
+        desired_.store(state,std::memory_order_relaxed);
         return true;
     }
 
@@ -56,19 +62,20 @@ public:
 
     Update status() const { return status_.load(std::memory_order_relaxed); }
     bool dropAnchorFound() const { return dropAnchorFound_.load(std::memory_order_relaxed); }
+    bool holdMeterFound() const { return holdMeterFound_.load(std::memory_order_relaxed); }
 
     void beforeRefresh(void* collection) {
         if (!image_ || disabled_.load(std::memory_order_relaxed)) return;
-        const auto command=open_.load(std::memory_order_relaxed)
+        const auto state=open_.load(std::memory_order_relaxed)
             ? desired_.load(std::memory_order_relaxed) : 0;
-        if (!command && !submitted_.load(std::memory_order_relaxed)) {
+        if (!state && !submitted_.load(std::memory_order_relaxed)) {
             status_.store(Update::idle,std::memory_order_relaxed);
             return;
         }
         __try {
             const auto manager=function<void*()>(managerRva)();
             if (manager && static_cast<uint8_t*>(manager)+0x48==collection)
-                status_.store(sync(collection,command),std::memory_order_relaxed);
+                status_.store(sync(collection,state/1000,state%1000),std::memory_order_relaxed);
         } __except(EXCEPTION_EXECUTE_HANDLER) {
             disabled_.store(true,std::memory_order_relaxed);
             status_.store(Update::fault,std::memory_order_relaxed);
@@ -81,9 +88,14 @@ private:
     static constexpr uintptr_t initRva=0x1bd110;
     static constexpr uintptr_t removeRva=0x6fc300;
     static constexpr uintptr_t resolveRva=0x8e8930;
-    static constexpr uintptr_t glyphDeviceRva=0xab7a315;
-    static constexpr uint16_t viewAction=1; // INPUT_NEXT_CAMERA, mapped to V in Vodka.
+    static constexpr uintptr_t internRva=0x4f66800;
+    static constexpr uintptr_t iconManagerRva=0xb1e740;
+    static constexpr uintptr_t hasIconRva=0x2a53430;
+    static constexpr uintptr_t updateIconRva=0xb1e750;
     static constexpr uint8_t holdStyle=1;
+    static constexpr char promptId[]="DoubleTroubleWheelHold";
+    // The View glyph is 39. Vodka displays the key bound to View, which defaults to V.
+    static constexpr char iconToken[]="INPUT_39|PromptStyle=1,PromptId=DoubleTroubleWheelHold";
     static constexpr uint32_t category=0xd724b7e3;
     static constexpr size_t rowSize=0x2f8;
     static constexpr unsigned maxVisiblePrompts=12;
@@ -126,31 +138,55 @@ private:
                _strnicmp(label,"Soltar",sizeof "Soltar")==0;
     }
 
-    Update sync(void* collection,unsigned command) {
+    bool owns(const void* row) const {
+        return read<const void*>(row,0x2e0)==iconId_ && read<uint32_t>(row,0x2ec)==category;
+    }
+
+    void updateMeter(unsigned percent) {
+        const auto manager=function<void*()>(iconManagerRva)();
+        if (!manager || !function<bool(void*,const void*)>(hasIconRva)(manager,iconId_)) return;
+        alignas(16) uint8_t descriptor[0x98]{};
+        function<void(void*)>(initRva)(descriptor);
+        write(descriptor,0x00,iconId_);
+        write(descriptor,0x08,category);
+        write(descriptor,0x0c,holdStyle);
+        // The native icon manager passes this fraction to clockwiseGutterValue.
+        write(descriptor,0x10,static_cast<float>(percent)*0.01f);
+        function<void(void*,void*)>(updateIconRva)(manager,descriptor);
+        if (percent>0) holdMeterFound_.store(true,std::memory_order_relaxed);
+    }
+
+    Update sync(void* collection,unsigned command,unsigned percent) {
         const auto capacity=read<uint32_t>(collection,0x18);
         const auto count=read<uint32_t>(collection,0x1c);
-        const auto rows=read<const uint8_t*>(collection,0x20);
+        auto rows=read<uint8_t*>(collection,0x20);
         if (count>capacity || capacity>1024 || (count && !rows))
             return Update::fault;
 
-        const uint8_t* own=nullptr;
+        if (command && !iconId_) {
+            iconId_=function<const void*(uint32_t,const char*)>(internRva)(1,promptId);
+            if (!iconId_) return Update::fault;
+        }
+        uint8_t* own=nullptr;
         const uint8_t* drop=nullptr;
         for (uint32_t i=0;i<count;i++) {
             const auto row=rows+i*rowSize;
-            if (read<const void*>(row,0x2e0)==&cookie_ && read<uint32_t>(row,0x2ec)==category)
+            if (owns(row))
                 own=row;
             else if (command && !drop && read<uint8_t>(row,0x2f2)==1 && isDrop(row))
                 drop=row;
         }
 
         if (!command || (count>=maxVisiblePrompts && !own)) {
-            if (own) function<void(void*,uint32_t)>(removeRva)(collection,category);
+            if (own) {
+                updateMeter(0);
+                function<void(void*,uint32_t)>(removeRva)(collection,category);
+            }
             submitted_.store(false,std::memory_order_relaxed);
             return command ? Update::full : Update::idle;
         }
 
         const char* text=command==2 ? "Unequip Dual Wield" : "Equip Dual Wield";
-        const auto device=read<uint8_t>(image_,glyphDeviceRva);
         if (drop) {
             const auto priority=read<int32_t>(drop,0x2e8);
             // Lower values come first. Use the next priority so the prompt sits beside Drop.
@@ -158,33 +194,44 @@ private:
             dropAnchorFound_.store(true,std::memory_order_relaxed);
         }
         if (!own || read<uint8_t>(own,0x2f2)!=1 || read<int32_t>(own,0x2e8)!=order_ ||
-            read<uint8_t>(own,0x2c2)!=device ||
             std::strcmp(reinterpret_cast<const char*>(own),text)!=0) {
             alignas(16) uint8_t descriptor[0x98]{};
             function<void(void*)>(initRva)(descriptor);
-            write(descriptor,0x00,&cookie_);
+            write(descriptor,0x00,iconId_);
             write(descriptor,0x08,category);
             write(descriptor,0x0c,holdStyle);
             // The native registrar copies this borrowed UTF-8 label before returning.
             write(descriptor,0x38,text);
             write(descriptor,0x40,static_cast<uint16_t>(std::strlen(text)));
-            write(descriptor,0x6c,viewAction);
-            write(descriptor,0x6e,device);
-            write<uint32_t>(descriptor,0x84,1);
             write(descriptor,0x88,order_);
-            function<void(void*,void*,const void*)>(submitRva)(collection,descriptor,&cookie_);
+            function<void(void*,void*,const void*)>(submitRva)(collection,descriptor,iconId_);
             write<uint8_t>(collection,0x34,1); // Rebuild the native PromptRegistry list.
+
+            // Registration can move the array. Find the entry again before writing its icon.
+            rows=read<uint8_t*>(collection,0x20);
+            const auto updated=read<uint32_t>(collection,0x1c);
+            own=nullptr;
+            if (rows && updated<=read<uint32_t>(collection,0x18) && updated<=1024)
+                for (uint32_t i=0;i<updated;i++)
+                    if (owns(rows+i*rowSize)) { own=rows+i*rowSize; break; }
         }
 
+        if (!own) return Update::fault;
+        static_assert(sizeof(iconToken)<=0x40);
+        if (std::memcmp(own+0x200,iconToken,sizeof iconToken)) {
+            std::memcpy(own+0x200,iconToken,sizeof iconToken);
+            own[0x2f5]|=2u; // IconToken changed.
+        }
+        updateMeter(percent);
         submitted_.store(true,std::memory_order_relaxed);
         return command==2 ? Update::unequip : Update::equip;
     }
 
     const uint8_t* image_{};
-    uint8_t cookie_{};
+    const void* iconId_{};
     int32_t order_{};
     std::atomic<unsigned> desired_{};
-    std::atomic<bool> open_{},submitted_{},disabled_{},dropAnchorFound_{};
+    std::atomic<bool> open_{},submitted_{},disabled_{},dropAnchorFound_{},holdMeterFound_{};
     std::atomic<Update> status_{Update::idle};
 };
 
