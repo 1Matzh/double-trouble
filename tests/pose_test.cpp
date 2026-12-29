@@ -1,3 +1,8 @@
+// Double Trouble
+// Copyright (c) 2026 1Matzh. All rights reserved.
+// Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+// See LICENSE in the repository or the release package for the full terms.
+
 #define NOMINMAX
 #include "../native/aim.hpp"
 #include "../native/shot.hpp"
@@ -33,6 +38,29 @@ static void shotTests(){
     shot.existingProjectile=nullptr;
     shot.destroyWeapon=1;
     assert(!canCopyShot(shot,&player));
+
+    constexpr unsigned gunBones=3;
+    const Tr identity{{0,0,0,1},{0,0,0,0},{1,1,1,1}};
+    Tr stock[2*gunBones+1],replica[2*gunBones+1];
+    std::fill(std::begin(stock),std::end(stock),identity);
+    std::fill(std::begin(replica),std::end(replica),identity);
+    stock[1].p.x=.02f;
+    stock[gunBones+2].p.x=.03f;
+    stock[2].q={0,.6f,0,.8f};
+    stock[gunBones+3].q={0,.6f,0,.8f};
+    stock[gunBones].p.x=10.f;
+    assert(copyWeaponMechanism(stock,replica,gunBones)==2);
+    assert(replica[1].p.x==.02f && replica[gunBones+2].p.x==.03f);
+    assert(replica[2].q.y==.6f && replica[gunBones+3].q.y==.6f);
+    assert(replica[0].p.x==0 && replica[gunBones].p.x==0 && replica[gunBones+1].p.x==0);
+    assert(copyWeaponMechanism(stock,replica,gunBones)==0);
+    stock[1].p.x=.04f;
+    stock[gunBones+1].p.x=.12f;
+    assert(copyWeaponMechanism(stock,replica,gunBones)==-1 && replica[1].p.x==.02f);
+    stock[gunBones+1]=identity;
+    stock[2].q={};
+    assert(copyWeaponMechanism(stock,replica,gunBones)==-1 && replica[1].p.x==.02f);
+    puts("Weapon mechanism copies matching model-space bones with the object root preserved");
     puts("Shot guards require a reusable shot and a valid second muzzle with a parallel trajectory");
 }
 static void aimTests(){

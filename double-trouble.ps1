@@ -1,4 +1,9 @@
 #requires -Version 7.0
+# Double Trouble
+# Copyright (c) 2026 1Matzh. All rights reserved.
+# Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+# See LICENSE in the repository or the release package for the full terms.
+
 param(
     [ValidateSet('Enable','Disable','Status')][string]$Action='Status',
     [string]$Runner=$env:VODKA_DIR

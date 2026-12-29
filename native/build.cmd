@@ -1,4 +1,9 @@
 @echo off
+rem Double Trouble
+rem Copyright (c) 2026 1Matzh. All rights reserved.
+rem Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+rem See LICENSE in the repository or the release package for the full terms.
+
 setlocal
 if not defined VSINSTALLDIR (
   for /f "usebackq tokens=*" %%v in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "DT_VS=%%v"

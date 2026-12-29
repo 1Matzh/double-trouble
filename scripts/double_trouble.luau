@@ -1,10 +1,15 @@
--- Double Trouble 0.7.0-dev. VISE 1.1.0, story mode 1.0.2.1.
+-- Double Trouble
+-- Copyright (c) 2026 1Matzh. All rights reserved.
+-- Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+-- See LICENSE in the repository or the release package for the full terms.
+
+-- Version 0.1.0. VISE 1.1.0, story mode 1.0.2.1.
 local call=vise.native.call
 local emit=vise.events.emit
+local uniqueVariants=require("shortarm_variants")
 local mirrorEvent="double_trouble:pose"
 local replicaEvent="double_trouble:replica"
 local barrelEvent="double_trouble:aim:barrel"
-local debugView={mirror=true,bones=false,fingers=false,measure=false,capture=0}
 local wheel={open=false,items=false,progress=0,slots={}}
 local mode={enabled={}}
 
@@ -44,26 +49,50 @@ end
 -- Measured in the player's native one-hand carry stance. Translation in meters
 -- and ZXY Euler angles in radians, relative to SKEL_L_Hand.
 local weaponGrips={
-    [0x362C337E]={0.1025,0.0340,0.0331,-1.1079,-2.3614,-2.3914}, -- ES9 Quarter Mile
-    [0x241C85A2]={0.1083,0.0494,0.0292,-1.2665,-2.5267,-2.6092}, -- Wortham W-10
-    [0x63701876]={0.1426,0.0306,0.0480,-1.1079,-2.3614,-2.3916},
-    [0x29EB8AE0]={0.1525,0.0585,0.0412,-1.1079,-2.3614,-2.3914},
-    [0xB46F4EFE]={0.1024,0.0339,0.0331,-1.1079,-2.3613,-2.3915},
-    [0x5875B5DC]={0.1325,0.0325,0.0438,-1.1079,-2.3615,-2.3915},
-    [0x58A6DAA2]={0.1325,0.0326,0.0437,-1.1079,-2.3615,-2.3915},
-    [0x9FCAD864]={0.1089,0.0390,0.0350,-1.1079,-2.3613,-2.3913},
-    [0xA0F6D6A7]={0.1342,0.0568,0.0355,-1.1079,-2.3615,-2.3915},
-    [0x7F0243FE]={0.1525,0.0585,0.0411,-1.1079,-2.3614,-2.3916},
-    [0x63900E61]={0.1226,0.0582,0.0067,-1.1168,-2.8786,-2.9162},
-    [0xB0942FB7]={0.1270,0.0658,0.0031,-1.1167,-2.8787,-2.9162},
-    [0x796A1F2A]={0.1233,0.0541,0.0082,-1.1168,-2.8788,-2.9162},
-    [0xA96D4140]={0.1200,0.0500,0.0098,-1.1168,-2.8787,-2.9161},
-    [0x40C2BFB8]={0.1169,0.0506,0.0093,-1.1168,-2.8786,-2.9161},
-    [0x3B209582]={0.0922,0.0374,0.0298,-1.2672,-2.5220,-2.6068},
-    [0x817F229B]={0.1266,0.0569,0.0381,-1.0892,-2.2480,-2.3600},
-    [0xF591E1D5]={0.1336,0.0345,0.0435,-1.1079,-2.3613,-2.3915},
-    [0xCECD88AB]={0.1003,0.0579,0.0043,-1.1168,-2.8787,-2.9160},
+    [0x362C337E]={0.0990,0.0235,0.0389,-1.1167,-2.4236,-2.4214}, -- Girardi ES9
+    [0x241C85A2]={0.1174,0.0485,0.0349,-1.2462,-2.4945,-2.5342}, -- Wortham W-10
+    [0x63701876]={0.1421,0.0213,0.0537,-1.1166,-2.4237,-2.4215},
+    [0x29EB8AE0]={0.1516,0.0510,0.0459,-1.1166,-2.4229,-2.4212},
+    [0xB46F4EFE]={0.0989,0.0235,0.0390,-1.1167,-2.4236,-2.4213},
+    [0x5875B5DC]={0.1311,0.0230,0.0495,-1.1167,-2.4232,-2.4211},
+    [0x58A6DAA2]={0.1311,0.0230,0.0495,-1.1167,-2.4235,-2.4214},
+    [0x9FCAD864]={0.1056,0.0289,0.0409,-1.1166,-2.4236,-2.4214},
+    [0xA0F6D6A7]={0.1320,0.0485,0.0404,-1.1167,-2.4231,-2.4212},
+    [0x7F0243FE]={0.1515,0.0510,0.0461,-1.1167,-2.4231,-2.4211},
+    [0x63900E61]={0.1279,0.0560,0.0367,-1.2737,-2.1584,-2.2516},
+    [0xB0942FB7]={0.1331,0.0648,0.0361,-1.2737,-2.1584,-2.2518},
+    [0x796A1F2A]={0.1284,0.0517,0.0378,-1.2736,-2.1584,-2.2522},
+    [0xA96D4140]={0.1248,0.0469,0.0374,-1.2737,-2.1585,-2.2518},
+    [0x40C2BFB8]={0.1217,0.0479,0.0367,-1.2737,-2.1586,-2.2521},
+    [0x3B209582]={0.0984,0.0340,0.0390,-1.2670,-2.5820,-2.6212},
+    [0x817F229B]={0.1158,0.0572,0.0315,-1.1884,-2.6919,-2.6771},
+    [0xF591E1D5]={0.1323,0.0249,0.0490,-1.1166,-2.4234,-2.4211},
+    [0xCECD88AB]={0.1049,0.0569,0.0311,-1.2737,-2.1584,-2.2516},
 }
+
+local function gripFor(source,spec)
+    local family=uniqueVariants[spec]
+    if not family then return weaponGrips[spec],0 end
+    local mods={}
+    local function hasMod(id)
+        if mods[id]==nil then
+            mods[id]=call("WEAPON::_IS_WEAPON_MOD_ON_WEAPON_OBJECT","h,u32->b",source,id)==true
+        end
+        return mods[id]
+    end
+    local best
+    for _,variant in ipairs(family.variants) do
+        if not variant.grip then continue end
+        if hasMod(variant.id) then return variant.grip,variant.id end
+        local complete=true
+        for _,id in ipairs(variant.mods) do
+            if not hasMod(id) then complete=false break end
+        end
+        if complete and (not best or #variant.mods>#best.mods) then best=variant end
+    end
+    if best then return best.grip,best.id end
+    return weaponGrips[spec],0
+end
 
 local function mountBarrel(grip)
     -- Direction of the weapon model's forward X axis in the mounted hand.
@@ -83,6 +112,7 @@ local function releaseReplica()
     pauseReplica()
     if mode.source then emit(replicaEvent,0) end
     mode.source,mode.instance,mode.replica,mode.attachBone,mode.retry=nil,nil,nil,nil,nil
+    mode.grip,mode.variant,mode.gripDirty=nil,nil,false
 end
 
 vise.events.on("double_trouble:replica:ready",function(hex)
@@ -111,12 +141,11 @@ local function availableHands(ped,source)
 end
 
 local function updateReplica(ped,selected,instance,dt)
-    local grip=weaponGrips[selected]
-    if not grip or not instance or mode.enabled[instance]~=selected then
+    if not weaponGrips[selected] or not instance or mode.enabled[instance]~=selected then
         releaseReplica()
         return
     end
-    if wheel.open or not debugView.mirror then pauseReplica() return end
+    if wheel.open then pauseReplica() return end
     local source=weaponAt(ped,0)
     if weaponType(source)~=selected then releaseReplica() return end
     if mode.source~=source or mode.instance~=instance then
@@ -126,6 +155,15 @@ local function updateReplica(ped,selected,instance,dt)
     if not mode.showing and guidAt(ped,0)~=instance then pauseReplica() return end
     local leftBone=availableHands(ped,source)
     if not leftBone then pauseReplica() return end
+    if not mode.grip or mode.gripDirty then
+        local grip,variant=gripFor(source,selected)
+        if mode.grip and mode.grip~=grip then
+            releaseReplica()
+            mode.source,mode.instance=source,instance
+        end
+        mode.grip,mode.variant,mode.gripDirty=grip,variant,false
+    end
+    local grip=mode.grip
     if not exists(mode.replica) then
         if mode.showing then pauseReplica() end
         mode.retry=(mode.retry or 0)-dt
@@ -142,8 +180,8 @@ local function updateReplica(ped,selected,instance,dt)
         if not call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",mode.replica,ped) then pauseReplica() return end
         mode.attachBone=leftBone
         emit(barrelEvent,mountBarrel(grip))
-        vise.log(string.format("[DTgrip] weapon=%08X fixed left-hand mount xyz=%.4f,%.4f,%.4f radians=%.4f,%.4f,%.4f",
-            selected,grip[1],grip[2],grip[3],grip[4],grip[5],grip[6]))
+        vise.log(string.format("[DTgrip] weapon=%08X fixed left-hand mount xyz=%.4f,%.4f,%.4f radians=%.4f,%.4f,%.4f variant=%08X",
+            selected,grip[1],grip[2],grip[3],grip[4],grip[5],grip[6],mode.variant))
     end
     if not mode.showing then
         emit(replicaEvent,2)
@@ -157,23 +195,53 @@ local function currentInstance(ped)
     if call("WEAPON::_GET_CURRENT_PED_WEAPON_GUID","h,buf->b",ped,guid) then return readGuid() end
 end
 
+local function isWeapon(weapon,id,instance)
+    return weapon and weapon.id==id and weapon.instance==instance
+end
+
+local function sameWeapon(first,second)
+    return if first then second~=nil and isWeapon(second,first.id,first.instance) else second==nil
+end
+
 local function holsterWeapon(ped,point)
     local instance=guidAt(ped,point)
-    if not instance then return end
+    if not instance then return nil,false end
     local id=weaponType(weaponAt(ped,point))
-    if id==0 then
-        local inventory=call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED","h->i32",ped)
-        if call("INVENTORY::INVENTORY_GET_INVENTORY_ITEM","i32,buf,buf,b->b",inventory,guid,record,false)
-           and buffer.readstring(record,0,16)==instance then
-            id=buffer.readu32(record,16)
-        end
+    local inventory=call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED","h->i32",ped)
+    if call("INVENTORY::INVENTORY_GET_INVENTORY_ITEM","i32,buf,buf,b->b",inventory,guid,record,false) then
+        if buffer.readstring(record,0,16)~=instance then return nil,true end
+        local spec=buffer.readu32(record,16)
+        if id~=0 and id~=spec then return nil,true end
+        id=spec
     end
-    return {id=id,instance=instance}
+    return {id=id,instance=instance},true
+end
+
+local function wheelWeapons(ped,selected,instance)
+    local first,firstOccupied=holsterWeapon(ped,2)
+    local second,secondOccupied=holsterWeapon(ped,3)
+    -- The drawn gun leaves its physical holster even though its card stays
+    -- in the wheel. Only the matching inventory selection and hand can fill it.
+    if (not firstOccupied or not secondOccupied)
+        and (not firstOccupied or first) and (not secondOccupied or second)
+        and instance and weaponGrips[selected]
+        and (not first or first.instance~=instance) and (not second or second.instance~=instance)
+        and guidAt(ped,0)==instance and weaponType(weaponAt(ped,0))==selected then
+        local drawn={id=selected,instance=instance}
+        if secondOccupied then first=drawn else second=drawn end
+    end
+    first=if first and weaponGrips[first.id] then first else nil
+    second=if second and weaponGrips[second.id] then second else nil
+    local order=wheel.order
+    if order and sameWeapon(first,order[2]) and sameWeapon(second,order[1]) then
+        return second,first
+    end
+    return first,second
 end
 
 -- Positions are relative to the rendered viewport and match the two shortarm
 -- cards. The wheel owns navigation and commits the real weapon selection.
-local cards={{x=.413,y=.225},{x=.559,y=.331}}
+local cards={{x=.559,y=.331},{x=.413,y=.225}}
 local function cursorSlot(x,y)
     if math.abs(x-.5)<.006 and math.abs(y-.5)<.006 then return nil end
     for index,card in ipairs(cards) do
@@ -186,21 +254,30 @@ end
 vise.events.on("double_trouble:wheel",function(open)
     wheel.open=open==true
     wheel.changed=true
-    if not wheel.open then wheel.nativeFocus,wheel.customizing=nil,false end
+    if wheel.open then
+        mode.gripDirty=true
+    else
+        wheel.closingFocus=wheel.nativeFocus or wheel.focus
+        wheel.nativeFocus,wheel.customizing=nil,false
+    end
 end)
 vise.events.on("double_trouble:wheel:cursor",function(position)
     if type(position)=="table" and type(position[1])=="number" and type(position[2])=="number" then
-        wheel.cursor=cursorSlot(position[1],position[2])
+        local slot=cursorSlot(position[1],position[2])
+        if wheel.cursor~=slot then wheel.scan=0 end
+        wheel.cursor=slot
     end
 end)
 vise.events.on("double_trouble:wheel:state",function(state)
     if type(state)~="number" or state%1~=0 then return end
     local focus=state%16
+    wheel.scan=0
     if state<0 or state>26 or focus>10 then
         wheel.nativeFocus,wheel.customizing=nil,false
         return
     end
-    wheel.nativeFocus=if focus<2 then focus+1 else 0
+    -- QuickSelect focus 0 points to the shortarm at attachment 3.
+    wheel.nativeFocus=if focus<2 then 2-focus else 0
     wheel.customizing=state>=16
 end)
 
@@ -211,7 +288,7 @@ local footerState=0
 
 local function previewEnabled(candidate)
     local choice=wheel.choice
-    if choice and choice.instance==candidate.instance and choice.id==candidate.id then
+    if isWeapon(choice,candidate.id,candidate.instance) then
         return choice.enabled
     end
     return mode.enabled[candidate.instance]==candidate.id
@@ -233,39 +310,71 @@ local function hideWheelCommand()
     showWheelCommand(nil)
 end
 
-local function updateWheel(ped,selected,instance,dt,blocked)
+local function updateWheel(ped,selected,instance,dt)
     local held=vise.input.is_down("V")
     if wheel.changed then
         wheel.changed=false
         wheel.progress,wheel.holding,wheel.latched=0,nil,held
         if wheel.open then
             wheel.choice,wheel.items,wheel.focus,wheel.scan=nil,false,nil,0
+            wheel.openingInstance,wheel.openingFocus=instance,wheel.nativeFocus
+            wheel.commit=nil
         else
-            wheel.commit=if not blocked then wheel.choice else nil
+            local slot=wheel.closingFocus
+            local choice=wheel.choice
+            if not wheel.items and (slot==1 or slot==2) and wheel.slots[slot] then
+                wheel.commit={slot=slot,first=wheel.slots[1],second=wheel.slots[2],
+                    openingInstance=wheel.openingInstance,openingFocus=wheel.openingFocus,
+                    choice=if choice and choice.slot==slot then choice else nil}
+            else
+                wheel.commit=nil
+            end
             wheel.commitTime=.8
-            wheel.confirmTime=0
-            wheel.choice,wheel.cursor=nil,nil
+            wheel.confirmTime,wheel.confirmInstance=0,nil
+            wheel.choice,wheel.cursor,wheel.closingFocus=nil,nil,nil
         end
-    end
-    if blocked then
-        hideWheelCommand()
-        wheel.progress,wheel.holding,wheel.choice,wheel.commit=0,nil,nil,nil
-        return
     end
     if not wheel.open then
         hideWheelCommand()
         if wheel.commit then
             wheel.commitTime-=dt
-            local choice=wheel.commit
-            local matches=instance==choice.instance and selected==choice.id
-            wheel.confirmTime=if matches then wheel.confirmTime+dt else 0
-            if wheel.confirmTime>=.15 then
-                local enabled=choice.enabled
-                mode.enabled[instance]=if enabled then selected else nil
-                if not enabled then releaseReplica() end
-                log(string.format("Dual Wield %s for %08X",enabled and "enabled" or "disabled",selected))
+            local commit=wheel.commit
+            local fromFirst=isWeapon(commit.first,selected,instance)
+            local fromSecond=isWeapon(commit.second,selected,instance)
+            local choice=commit.choice
+            local exact=isWeapon(choice,selected,instance)
+            local confirmedSlot=if fromFirst then 1 else 2
+            -- Drawing a gun can change its physical holster relative to its
+            -- wheel card. An unchanged draw can verify only its opening card.
+            local selectedCard=confirmedSlot==commit.slot or instance~=commit.openingInstance
+                or commit.slot==commit.openingFocus
+            local matches=selectedCard and (fromFirst or fromSecond)
+            if matches and instance==wheel.confirmInstance then
+                wheel.confirmTime+=dt
+            else
+                wheel.confirmInstance=if matches then instance else nil
+                wheel.confirmTime=if matches then dt else 0
+            end
+            if wheel.confirmTime>=.15 and ((exact and not choice.enabled) or
+                (guidAt(ped,0)==instance and weaponType(weaponAt(ped,0))==selected)) then
+                wheel.order=if confirmedSlot==commit.slot then {commit.first,commit.second}
+                    else {commit.second,commit.first}
+                if choice then
+                    local enabled=if exact then choice.enabled else mode.enabled[instance]~=selected
+                    mode.enabled[instance]=if enabled then selected else nil
+                    if not enabled then releaseReplica() end
+                    if not exact then
+                        vise.log(string.format("[DTwheel] Card %d resolved to %08X from the stock draw.",commit.slot,selected))
+                    end
+                    log(string.format("Dual Wield %s for %08X",enabled and "enabled" or "disabled",selected))
+                end
                 wheel.commit=nil
-            elseif wheel.commitTime<=0 then wheel.commit=nil end
+            elseif wheel.commitTime<=0 then
+                if choice then
+                    vise.log(string.format("[DTwheel] Choice expired for %08X. Drawn selection: %08X.",choice.id,selected))
+                end
+                wheel.commit=nil
+            end
         end
         return
     end
@@ -281,23 +390,14 @@ local function updateWheel(ped,selected,instance,dt,blocked)
     end
     wheel.scan-=dt
     if wheel.scan<=0 then
-        local first,second=holsterWeapon(ped,2),holsterWeapon(ped,3)
-        if instance and (not first or first.instance~=instance) and (not second or second.instance~=instance) then
-            local drawn=weaponType(weaponAt(ped,0))
-            if drawn==selected and weaponGrips[drawn] then
-                local weapon={id=drawn,instance=instance}
-                if not first then first=weapon elseif not second then second=weapon end
-            end
-        end
-        wheel.slots[1]=if first and weaponGrips[first.id] then first else nil
-        wheel.slots[2]=if second and weaponGrips[second.id] then second else nil
+        wheel.slots[1],wheel.slots[2]=wheelWeapons(ped,selected,instance)
         wheel.scan=.10
     end
     local x,y=vise.input.pad_axis("RX"),vise.input.pad_axis("RY")
     if wheel.nativeFocus~=nil then
         wheel.focus=wheel.nativeFocus
     elseif x*x+y*y>.22 then
-        wheel.focus=if y>.45 and x>-.40 then (if x>.33 then 2 else 1) else 0
+        wheel.focus=if y>.45 and x>-.40 then (if x>.33 then 1 else 2) else 0
     elseif wheel.cursor~=nil then
         wheel.focus=wheel.cursor
     elseif wheel.focus==nil then
@@ -312,9 +412,16 @@ local function updateWheel(ped,selected,instance,dt,blocked)
         if wheel.holding~=candidate.instance then wheel.holding,wheel.progress=candidate.instance,0 end
         wheel.progress=math.min(holdSeconds,wheel.progress+dt)
         if wheel.progress>=holdSeconds then
-            local enabled=not previewEnabled(candidate)
-            wheel.choice=if enabled~=(mode.enabled[candidate.instance]==candidate.id)
-                then {id=candidate.id,instance=candidate.instance,enabled=enabled} else nil
+            local first,second=wheelWeapons(ped,selected,instance)
+            local live=if wheel.focus==1 then first else second
+            if live and live.instance==candidate.instance and live.id==candidate.id then
+                local enabled=not previewEnabled(live)
+                wheel.choice=if enabled~=(mode.enabled[live.instance]==live.id)
+                    then {id=live.id,instance=live.instance,enabled=enabled,slot=wheel.focus} else nil
+            else
+                wheel.slots[wheel.focus],candidate,wheel.progress=nil,nil,0
+                wheel.scan=0
+            end
             wheel.latched=true
         end
     elseif not candidate then
@@ -322,271 +429,6 @@ local function updateWheel(ped,selected,instance,dt,blocked)
     end
     showWheelCommand(candidate)
 end
-
-local menu={open=false,row=1}
-local calibrationEvent="double_trouble:calibration"
-local menuRows={
-    {label="Shortarm mirroring", id="mirror"},
-    {label="Show skeleton", id="bones"},
-    {label="Show fingers", id="fingers"},
-    {label="Arm measurements", id="measure"},
-    {label="Log 12 seconds", id="capture"},
-    {label="Run shortarm grip test", id="calibration"},
-}
-vise.events.on(calibrationEvent..":status",function(active)
-    menu.calibrationAvailable=true
-    menuRows[#menuRows].label=if active==true then "Cancel shortarm grip test" else "Run shortarm grip test"
-end)
-local menuControls={}
-for _,name in ipairs({
-    "INPUT_FRONTEND_UP","INPUT_FRONTEND_DOWN","INPUT_FRONTEND_ACCEPT","INPUT_FRONTEND_CANCEL",
-    "INPUT_FRONTEND_PAUSE","INPUT_FRONTEND_PAUSE_ALTERNATE","INPUT_PHONE","INPUT_JUMP","INPUT_SPRINT",
-    "INPUT_ATTACK","INPUT_AIM",
-}) do
-    table.insert(menuControls,vise.joaat(name))
-end
-
-local function readMenu()
-    if vise.input.just_pressed("F3") then
-        if menu.open then menu.open=false
-        elseif vise.ui and vise.ui.available() then
-            menu.open=true
-            menu.calibrationAvailable=false
-            emit(calibrationEvent..":query",true)
-        else log("VISE overlay unavailable") end
-        return false
-    end
-    if not menu.open then return false end
-    local function input(key,pad)
-        return vise.input.just_pressed(key)
-            or (vise.input.pad_just_pressed and vise.input.pad_just_pressed(pad))
-    end
-    for _,action in ipairs(menuControls) do
-        vise.native.call("PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,action,true)
-    end
-    if input("ESCAPE","CIRCLE") then menu.open=false
-    elseif input("UP","DPAD_UP") then menu.row=(menu.row-2)%#menuRows+1
-    elseif input("DOWN","DPAD_DOWN") then menu.row=menu.row%#menuRows+1
-    elseif input("ENTER","CROSS") then
-        local id=menuRows[menu.row].id
-        if id=="capture" then
-            debugView.capture=12
-            debugView.logIn=0
-            debugView.elbowError,debugView.wristError,debugView.jointSamples=0,0,0
-            menu.open=false
-            log("joint capture started")
-        elseif id=="calibration" then
-            if menu.calibrationAvailable then
-                menu.open=false
-                emit(calibrationEvent..":toggle",true)
-            else
-                log("Install the optional shortarm grip test script to run calibration.")
-            end
-        else
-            debugView[id]=not debugView[id]
-            if id=="fingers" and debugView.fingers then debugView.bones=true end
-            if id=="mirror" and not debugView.mirror and mode.showing then
-                pauseReplica()
-            end
-            log("debug "..id.."="..tostring(debugView[id]))
-        end
-    end
-    return false
-end
-
-local gray,blue,orange={.75,.82,.88,1},{.30,.78,1,1},{1,.64,.31,1}
-local boneNames,boneIds,links={},{},{}
-local function boneId(name)
-    if not boneIds[name] then
-        local hash=vise.joaat(name)
-        boneIds[name]=#boneNames+1
-        table.insert(boneNames,if hash>=2147483648 then hash-4294967296 else hash)
-    end
-    return boneIds[name]
-end
-local function chain(color,isFinger,names)
-    for i=2,#names do
-        table.insert(links,{boneId(names[i-1]),boneId(names[i]),color,isFinger})
-    end
-end
-chain(gray,false,{"skel_root","skel_pelvis"})
-chain(gray,false,{"skel_root","skel_spine_root","skel_spine0","skel_spine1","skel_spine2","skel_spine3","skel_spine4",
-    "skel_spine5","skel_spine6","skel_neck0","skel_neck1","skel_neck2","skel_head"})
-for _,side in ipairs({"l","r"}) do
-    local prefix="skel_"..side.."_"
-    local color=if side=="l" then orange else blue
-    chain(color,false,{"skel_spine6",prefix.."clavicle",prefix.."upperarm",prefix.."forearm",prefix.."hand"})
-    chain(color,false,{"skel_pelvis",prefix.."thigh",prefix.."calf",prefix.."foot",prefix.."toe0"})
-end
-boneId("mh_sternum")
-boneId("mh_ribupper")
-boneId("mh_ribmid")
-local mainBoneCount=#boneNames
-for _,side in ipairs({"l","r"}) do
-    local prefix="skel_"..side.."_"
-    local color=if side=="l" then orange else blue
-    for i=0,4 do
-        chain(color,true,{prefix.."hand",prefix.."finger"..i.."0",prefix.."finger"..i.."1",prefix.."finger"..i.."2"})
-    end
-end
-
-local joints={points={},segments={},indices={},nextSample=0,refresh=0,elapsed=0}
-local sx,sy=buffer.create(8),buffer.create(8)
-local function measure(points,side,from,to)
-    local prefix="skel_"..side.."_"
-    local a,b=points[boneIds[prefix..from]],points[boneIds[prefix..to]]
-    if not a or not b then return nil end
-    return 100*math.sqrt(distanceSquared(a[1],a[2],a[3],b[1],b[2],b[3]))
-end
-local function reflectionErrors(ped,points)
-    local function modelPoint(name)
-        local p=points[boneIds[name]]
-        if not p then return nil end
-        return vise.native.call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",ped,p[1],p[2],p[3])
-    end
-    local cx,cy,cz=modelPoint("mh_sternum")
-    local ux,uy,uz=modelPoint("mh_ribupper")
-    local mx,my,mz=modelPoint("mh_ribmid")
-    if not cx or not ux or not mx then return nil,nil end
-    local fx,fy,fz=cx-ux,cy-uy,cz-uz
-    local upX,upY,upZ=ux-mx,uy-my,uz-mz
-    local nx,ny,nz=fy*upZ-fz*upY,fz*upX-fx*upZ,fx*upY-fy*upX
-    local normalLength=math.sqrt(nx*nx+ny*ny+nz*nz)
-    local sidesLength=math.sqrt((fx*fx+fy*fy+fz*fz)*(upX*upX+upY*upY+upZ*upZ))
-    if normalLength<=1e-7 or normalLength<.1*sidesLength then return nil,nil end
-    nx,ny,nz=nx/normalLength,ny/normalLength,nz/normalLength
-    local function errorFrom(part)
-        local rx,ry,rz=modelPoint("skel_r_"..part)
-        local lx,ly,lz=modelPoint("skel_l_"..part)
-        if not rx or not lx then return nil end
-        local d=2*((rx-cx)*nx+(ry-cy)*ny+(rz-cz)*nz)
-        local err=100*math.sqrt(distanceSquared(rx-d*nx,ry-d*ny,rz-d*nz,lx,ly,lz))
-        return err,100*ly,100*ry
-    end
-    local elbow=errorFrom("forearm")
-    local wrist,leftY,rightY=errorFrom("hand")
-    return elbow,wrist,leftY,rightY
-end
-local function readJoints(dt)
-    local capturing=debugView.capture>0
-    if not (debugView.bones or debugView.measure or capturing) then return end
-    debugView.capture=math.max(0,debugView.capture-dt)
-    joints.nextSample-=dt
-    joints.elapsed+=dt
-    if joints.nextSample>0 then return end
-    local elapsed=joints.elapsed
-    joints.elapsed=0
-    joints.nextSample=.034
-    local ped=vise.native.call("PLAYER::PLAYER_PED_ID","->h")
-    if not exists(ped) then
-        joints.points,joints.segments={},{}
-        if capturing and debugView.capture==0 then log("joint capture complete") end
-        return
-    end
-    local count=if debugView.bones and debugView.fingers then #boneNames else mainBoneCount
-    joints.refresh-=elapsed
-    if ped~=joints.ped or count~=joints.count or joints.refresh<=0 then
-        joints.indices={}
-        for i=1,count do
-            joints.indices[i]=vise.native.call("PED::GET_PED_BONE_INDEX","h,i32->i32",ped,boneNames[i])
-        end
-        joints.ped,joints.count,joints.refresh=ped,count,1
-    end
-    local points={}
-    for i,bone in ipairs(joints.indices) do
-        if bone>=0 then
-            local x,y,z=wrist(ped,bone)
-            if x-x==0 and y-y==0 and z-z==0 then
-                local p={x,y,z}
-                if debugView.bones and vise.native.call("GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD",
-                        "v3,buf,buf->b",x,y,z,sx,sy) then
-                    local u,v=buffer.readf32(sx,0),buffer.readf32(sy,0)
-                    if u>=0 and u<=1 and v>=0 and v<=1 then p[4],p[5]=u,v end
-                end
-                points[i]=p
-            end
-        end
-    end
-    local lengths={
-        measure(points,"r","upperarm","forearm"), measure(points,"l","upperarm","forearm"),
-        measure(points,"r","forearm","hand"), measure(points,"l","forearm","hand"),
-    }
-    joints.points,joints.segments=points,lengths
-    if capturing then
-        local elbow,wrist,leftY,rightY=reflectionErrors(ped,points)
-        if elbow and wrist then
-            debugView.elbowError=math.max(debugView.elbowError,elbow)
-            debugView.wristError=math.max(debugView.wristError,wrist)
-            debugView.jointSamples+=1
-        end
-        debugView.logIn-=elapsed
-        if debugView.logIn<=0 or debugView.capture==0 then
-            debugView.logIn=.25
-            local speed=vise.native.call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)
-            log(string.format("joints mirror=%s linked=%s speed=%.2f upperR=%.1f upperL=%.1f foreR=%.1f foreL=%.1f cm elbowPeakCm=%.2f wristPeakCm=%.2f samples=%d leftYCm=%.2f rightYCm=%.2f plane=torso anchor=sternum",
-                tostring(debugView.mirror),tostring(mode.showing==true),speed,
-                lengths[1] or -1,lengths[2] or -1,lengths[3] or -1,lengths[4] or -1,
-                debugView.elbowError,debugView.wristError,debugView.jointSamples,leftY or 0,rightY or 0))
-            debugView.elbowError,debugView.wristError,debugView.jointSamples=0,0,0
-        end
-        if debugView.capture==0 then log("joint capture complete") end
-    end
-end
-
-local function drawDebug()
-    local ui=vise.ui
-    local w,h=ui.viewport_size()
-    if w<=0 or h<=0 then return end
-    if debugView.bones then
-        local points=joints.points
-        for _,edge in ipairs(links) do
-            local a,b,c=points[edge[1]],points[edge[2]],edge[3]
-            if a and b and a[4] and b[4] and (not edge[4] or debugView.fingers) then
-                local x1,y1,x2,y2=a[4]*w,a[5]*h,b[4]*w,b[5]*h
-                ui.draw_line(x1,y1,x2,y2,.05,.08,.12,.94,4)
-                ui.draw_line(x1,y1,x2,y2,c[1],c[2],c[3],1,2)
-                ui.draw_rect(x2-2,y2-2,4,4,c[1],c[2],c[3],1,2)
-            end
-        end
-    end
-    if debugView.bones or debugView.measure or debugView.capture>0 then
-        local bottom=h-120
-        ui.draw_rect(24,bottom,306,96,.05,.08,.12,.91,8)
-        ui.draw_text(38,bottom+10,"Right",blue[1],blue[2],blue[3],1)
-        ui.draw_text(132,bottom+10,"Left",orange[1],orange[2],orange[3],1)
-        if debugView.measure then
-            local l=joints.segments
-            local function cm(n) return if n then string.format("%.1f",n) else "—" end
-            ui.draw_text(38,bottom+34,"Upper arm   "..cm(l[1]).."  /  "..cm(l[2]).." cm",.9,.94,.99,1)
-            ui.draw_text(38,bottom+53,"Forearm     "..cm(l[3]).."  /  "..cm(l[4]).." cm",.9,.94,.99,1)
-        end
-        if debugView.capture>0 then
-            ui.draw_text(38,bottom+73,string.format("Recording log  %.0f s",debugView.capture),.95,.83,.56,1)
-        end
-    end
-    if not menu.open then return end
-    local x,y=math.max(24,w*.045),math.max(38,h*.14)
-    local width=math.min(444,w-x-24)
-    local rowHeight=36
-    local height=105+rowHeight*#menuRows
-    ui.draw_rect(x,y,width,height,.045,.065,.095,.97,10)
-    ui.draw_rect(x,y,4,height,.30,.78,1,1,2)
-    ui.draw_text(x+20,y+15,"DOUBLE TROUBLE",.93,.97,1,1)
-    ui.draw_text(x+20,y+38,"Diagnostics",.69,.76,.84,1)
-    for i,row in ipairs(menuRows) do
-        local py=y+61+(i-1)*rowHeight
-        if i==menu.row then ui.draw_rect(x+12,py,width-24,32,.12,.27,.39,1,5) end
-        ui.draw_text(x+23,py+8,row.label,.9,.95,1,1)
-        if type(debugView[row.id])=="boolean" then
-            local on=debugView[row.id]
-            ui.draw_text(x+width-80,py+8,if on then "On" else "Off",.52,.83,.99,1)
-        end
-    end
-    ui.draw_text(x+20,y+height-29,"↑ ↓ or D-pad   •   Enter / X   •   Esc / F3",.72,.80,.88,1)
-end
-
-if vise.ui then vise.ui.on_hud(drawDebug) end
-
 
 local lastPed
 vise.on_tick(function(dt)
@@ -596,32 +438,30 @@ vise.on_tick(function(dt)
     local seconds=if dt>0 and dt<.2 then dt else 1/60
     if wheel.time then seconds=math.clamp(now-wheel.time,0,.1) end
     wheel.time=now
-    readMenu()
     local ped=call("PLAYER::PLAYER_PED_ID","->h")
     if not exists(ped) or call("PED::IS_PED_DEAD_OR_DYING","h,b->b",ped,true)
        or call("CAMERA::IS_SCREEN_FADED_OUT","->b") then
         hideWheelCommand()
         releaseReplica()
         table.clear(mode.enabled)
-        lastPed,wheel.commit,wheel.choice,wheel.scan=nil,nil,nil,0
+        lastPed,wheel.commit,wheel.choice,wheel.scan,wheel.order=nil,nil,nil,0,nil
         return
     end
     if lastPed and lastPed~=ped then
         hideWheelCommand()
         releaseReplica()
         table.clear(mode.enabled)
-        wheel.commit,wheel.choice,wheel.scan=nil,nil,0
+        wheel.commit,wheel.choice,wheel.scan,wheel.order=nil,nil,0,nil
     end
     lastPed=ped
     local selected=call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped)
     local needsInstance=wheel.open or wheel.changed or wheel.commit~=nil or next(mode.enabled)~=nil
     local instance=if needsInstance then currentInstance(ped) else nil
-    updateWheel(ped,selected,instance,seconds,menu.open)
-    if menu.open then pauseReplica() else updateReplica(ped,selected,instance,seconds) end
-    readJoints(seconds)
+    updateWheel(ped,selected,instance,seconds)
+    updateReplica(ped,selected,instance,seconds)
 end)
 vise.on_unload(function()
     hideWheelCommand()
     releaseReplica()
 end)
-log("0.7.0-dev | Hold V in the weapon wheel | Per-weapon settings | F3 diagnostics")
+log("0.1.0 | Hold V in the weapon wheel | Per-weapon settings")

@@ -1,10 +1,10 @@
 # Testing Double Trouble
 
-## 0.7.0-dev weapon wheel
+## 0.1.0 weapon wheel
 
 The Luau fixture verifies the immediate command change at the end of the V hold, early release, holding through the toggle, toggling twice with the wheel open, and confirming the selected weapon after the wheel closes. It checks that the footer command clears when entering the Items tab or Customize, closing the wheel, or unloading the script. It rejects unexpected inventory mutations and verifies that only the replica is attached to the left hand. The C++ tests exercise the mirrored pose without writing to the original right-arm or shared skeleton channels.
 
-The game confirms the selected weapon instance when the wheel closes. The C++ wheel observer forwards the native highlight and Customize state when it recognizes the QuickSelect model. The Luau script uses the cursor and controller inputs as a fallback when the model is unavailable. An in-game test confirmed that **V** equips and unequips Dual Wield with several shortarms.
+The game confirms the selected weapon instance when the wheel closes. The C++ wheel observer forwards the native highlight and Customize state when it recognizes the QuickSelect model. The Luau script uses the cursor and controller inputs as a fallback when the model is unavailable. The mod uses the stock draw to associate the confirmed card with its inventory GUID and remembers that order for the current pair of weapons. An in-game test confirmed that **V** equips and unequips Dual Wield with several shortarms.
 
 ### Native wheel investigation
 
@@ -23,16 +23,31 @@ Look for `[DTfooter] native PromptRegistry command hook ready` at startup and th
 - In an original save, place an ES9 Quarter Mile and a Wortham W-10 into the normal shortarm slots. Check that the wheel and the ammunition counters are visible. Highlight either weapon and check that **Equip Dual Wield** and the native **V** button appear beside **Drop**. Hold **V** and keep the wheel open. The prompt should switch to **Unequip Dual Wield** immediately. Close the wheel on that weapon and check that it appears in both hands.
 - Toggle off with the same input. Equip other weapons normally and confirm that their visibility and selection still work. Hold **V** on one shortarm, then close the wheel on a different slot. The mode should stay as it was.
 - Equip two instances of the same shortarm model. Turn on Dual Wield for one and verify that the other retains its own setting. While Customize is open, **V** should leave the game controls and the Dual Wield settings alone.
+- With Dual Wield enabled, collect a different shortarm from the car and test both cards. Physical holsters can switch positions while the weapon cards keep their order. The replacement should have its own setting. Hold **V** while highlighting the same card through the close, then check the drawn weapon. Verify that switching focus before closing discards the pending choice. When the stock draw corrects the holster order, `[DTwheel]` records the card and confirmed weapon spec.
 - With the mode active, pick up an object into the left hand. The copy should disappear during the interaction and return when the hand is free.
-- Enable Dual Wield on the ES9 Quarter Mile and Wortham W-10. Switch between them while walking or running. The left replica should attach as soon as it is ready and the hand is available. `[DTgrip]` logs the fixed transform once per attachment. Highlight an unmeasured shortarm and verify that the Dual Wield command is absent.
+- Enable Dual Wield on the ES9 Quarter Mile and Wortham W-10. Switch between them while walking or running. The left replica should attach as soon as it is ready and the hand is available. `[DTgrip]` logs the fixed transform and variant ID once per attachment. The base grip reports `variant=00000000`, and the Quarter Mile reports `variant=F823D5F4`. Highlight an unmeasured shortarm and verify that the Dual Wield command is absent.
 - Walk, run, sprint and return to a walk with Dual Wield enabled. Check that the left arm mirrors the current right-arm pose throughout. `[DTpasses]` records which evaluation stages applied the mirror.
 - Aim at different heights and angles, both standing and walking, then release aim. Check that both barrels point forward at the target and the left hand stays on its side during the release. `[DTaim]` logs aim, release and wrist clearance corrections.
 - With Infinite Clip disabled, fire at least eight spaced shots into a clean wall with Dual Wield active and the player stationary. Verify that paired impacts and original clip consumption continue beyond the replica's fifth shot. Repeat after an ordinary reload and with the left hand occupied.
-- In `[DTfire]`, compare `confirmed` native right shots with `left` accepted replay requests. `clipSync` counts copies of the stock round count to the temporary replica, and `ready` counts transitions back to a ready action. `rightClip` and `leftClip` show the last observed counts. `animRight` and `animLeft` show whether the engine created an animation controller for each weapon. A hitscan shot can be accepted with `projectile=0`. Verify impacts visually. The remaining counters identify a blocked magazine update, native refusals, incompatible input, invalid weapons or geometry, and faults.
-- Save, close the game, temporarily disable the mod and load the same save. The stock weapons should remain in their slots. Use an original save for this test because older experimental builds added inventory instances.
+- In `[DTfire]`, compare `confirmed` native right shots with `left` accepted replay requests. `clipSync` counts copies of the stock round count to the temporary replica, and `ready` counts transitions back to a ready action. `rightClip` and `leftClip` show the last observed counts. `animRight` and `animLeft` report a weapon runtime pointer. Use `[DTweaponAnim]` and the rendered models to check animation. A hitscan shot can be accepted with `projectile=0`. The other counters identify a blocked magazine update, native refusals, incompatible input, invalid weapons or geometry, and faults.
+- Watch the slide or cylinder after each hit. `[DTweaponAnim]` counts matched drawable rigs, right and left pose evaluations, and changed replica bones during the 300 ms after each accepted left shot. `copied` counts left pose evaluations that changed a bone. `rejected` counts left pose evaluations without a fresh matching right pose or with an incompatible layout. A positive count needs a visual check that the mechanism actually moved. Keep the stock magazine count and a fixed grip under observation while switching weapons and repeating the test.
+- Save, close the game, temporarily disable the mod and load the same save. The stock weapons should remain in their slots.
 
 Look for `[Double Trouble] Dual Wield enabled`, `[DTreplica] temporary copy ready`, and `[DTpose] shortarm right -> left` in `vise.log`. A read-only in-game probe confirmed that the ES9 replica was attached, drawable and visible after the script enabled visibility. The right-hand entity remained the original weapon. A second in-game check confirmed the replica and pose after changing the Luau setting to use the weapon instance. The same-model distinction was covered by the Luau fixture.
 
 ### Automatic shortarm measurements
 
-Copy `tools/measure_shortarm_grips.luau` into the runner's `scripts/` directory for a disposable story save. Hold a bag in the left hand, stand still in free roam with the weapon lowered and select **F3 → Run shortarm grip test**. The same row cancels a running test. The probe equips each shortarm on the playable character. It uses owned weapons where possible and may replace carried weapons when granting a new one. Samples require the original bag to remain in the left hand, separate wrists and a stable neutral pose. Review the `[DTcalibrate]` results and their one-hand stance before adding approved transforms to the release table.
+For development, copy `tools/measure_shortarm_grips.luau` into the runner's `scripts/` directory and install `scripts/lib/shortarm_variants.luau`. On a disposable story save, hold a bag in the left hand, stand still in free roam with the weapon lowered and press **F3**. Press **F3** again to cancel a running test. Remove the measurement script when done.
+
+The probe enumerates shortarm specs and the stock unique configurations for those specs. The base pass can use owned weapons. Each unique configuration requests a fresh base weapon, retires its preceding test copy if still carried, and identifies the new copy by its holstered object and inventory GUID. The probe draws the copy and confirms its identity in the hand before changing components. The scan may replace carried weapons. If the base pass recognizes an equipped unique configuration, it labels the measurement with that variant. Samples require the original bag to remain in the left hand, separate wrists and a stable neutral pose. Review successes and skipped configurations in `[DTcalibrate]` before updating the release grip table.
+
+#### Calibration coverage on 1.0.2.1
+
+The completed F3 run yielded **64 of 66** measurements. It captured 19 base shortarms and all 45 queued unique shortarm configurations, each on a confirmed fresh weapon instance. The mod identifies a unique gun by its variant marker or its full stock component set. Configurations without either match use the measured base grip.
+
+| Unmeasured spec | DTcalibrate result |
+| --- | --- |
+| `0x5AAE9333` | The weapon did not draw. |
+| `0x6AF53031` | The weapon did not draw. |
+
+Dual Wield remains unavailable for these two specs until they have valid measurements.

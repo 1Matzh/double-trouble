@@ -1,3 +1,8 @@
+// Double Trouble
+// Copyright (c) 2026 1Matzh. All rights reserved.
+// Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+// See LICENSE in the repository or the release package for the full terms.
+
 #pragma once
 #include "pose.hpp"
 #include <cstdint>
@@ -45,6 +50,37 @@ inline bool parallelLeftDestination(V right,V left,V destination,V weaponLocal,V
     output=add(destination,delta);
     output.w=destination.w;
     return usableShotPoint(output);
+}
+
+inline bool weaponBoneTransform(const Tr& transform){
+    auto q=transform.q;
+    const auto finite=[](V v){return usableShotPoint(v) && std::isfinite(v.w);};
+    return unit(q) && finite(transform.p) && finite(transform.s);
+}
+
+inline bool sameWeaponTransform(const Tr& a,const Tr& b){
+    const auto position=sub(a.p,b.p),scale=sub(a.s,b.s);
+    const float orientation=std::abs(dot(a.q,b.q)+a.q.w*b.q.w);
+    return weaponBoneTransform(a) && weaponBoneTransform(b) &&
+           dot(position,position)<1e-6f && dot(scale,scale)<1e-6f &&
+           std::abs(orientation-1.f)<1e-4f;
+}
+
+// The attachment controls the object and its root. Copy only the mechanism's
+// local and model-space bones once the two copies have evaluated their poses.
+inline int copyWeaponMechanism(const Tr* from,Tr* to,unsigned count){
+    if(count<2 || !sameWeaponTransform(from[0],to[0]) || !sameWeaponTransform(from[count+1],to[count+1]))return -1;
+    int changed=0;
+    for(unsigned i=1;i<count;++i){
+        const unsigned model=count+1+i;
+        if(!weaponBoneTransform(from[i]) || !weaponBoneTransform(from[model]))return -1;
+        if(!sameWeaponTransform(from[i],to[i]) || !sameWeaponTransform(from[model],to[model]))++changed;
+    }
+    if(changed){
+        std::copy_n(from+1,count-1,to+1);
+        std::copy_n(from+count+2,count-1,to+count+2);
+    }
+    return changed;
 }
 
 }

@@ -1,3 +1,8 @@
+// Double Trouble
+// Copyright (c) 2026 1Matzh. All rights reserved.
+// Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+// See LICENSE in the repository or the release package for the full terms.
+
 #define NOMINMAX
 #include <windows.h>
 #include <vise.hpp>
@@ -53,7 +58,7 @@ vise_handle_t shotHook{};
 Pass* original;
 Job *fastOriginal,*expressionOriginal,*clothOriginal;
 SocketOccupied* socketOriginal;
-Resolve *resolve,*resolvePhysical;
+Resolve *resolve,*resolvePhysical,*resolveDrawable;
 Skeleton* skeleton;
 FrameKey* frameKey;
 SetVisibilityReason* setVisibilityReason;
@@ -106,6 +111,98 @@ template<class T> T read(const void* p,size_t off){
 bool readable(const void* p){
     const auto address=reinterpret_cast<uintptr_t>(p);
     return address>=0x10000u && address<0x0000800000000000ull;
+}
+
+constexpr unsigned maxWeaponBones=128;
+constexpr unsigned maxWeaponGroups=8;
+struct WeaponPose {
+    Tr transforms[maxWeaponBones*2+1];
+    int16_t slots[maxWeaponBones];
+    const void* groups[maxWeaponGroups];
+    unsigned bones{},posed{},groupCount{};
+    ULONGLONG time{};
+};
+std::mutex weaponPoseMutex;
+std::atomic<void*> rightWeaponPose{},leftWeaponPose{};
+std::atomic<ULONGLONG> weaponPoseUntil{};
+std::atomic<unsigned> weaponPoseShots{},weaponPoseBound{},weaponPoseReads{},weaponPosePasses{},weaponPoseCopies{},weaponPoseRejected{};
+std::atomic<unsigned> weaponPoseBones{};
+WeaponPose weaponPose;
+
+void* drawableSkeleton(vise::NativeHandle handle){
+    __try {
+        if(!resolveDrawable)return nullptr;
+        const auto object=resolveDrawable(&handle);
+        if(!object)return nullptr;
+        const auto* table=read<const void*>(object,0);
+        // This virtual is also used by GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE.
+        const auto get=read<Skeleton*>(table,0xa8);
+        return get?get(object):nullptr;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
+}
+
+void armWeaponPose(vise::NativeHandle right,vise::NativeHandle left){
+    ++weaponPoseShots;
+    auto* rightState=drawableSkeleton(right);
+    auto* leftState=drawableSkeleton(left);
+    const std::scoped_lock lock(weaponPoseMutex);
+    if(rightWeaponPose!=rightState || leftWeaponPose!=leftState)weaponPose.time=0;
+    if(!rightState || !leftState || rightState==leftState){
+        weaponPoseUntil=0;
+        return;
+    }
+    rightWeaponPose=rightState;
+    leftWeaponPose=leftState;
+    weaponPoseUntil=GetTickCount64()+300;
+    ++weaponPoseBound;
+}
+
+int transferWeaponPose(void* state,ULONGLONG now,bool source){
+    __try {
+        const auto posed=read<unsigned>(state,0x1d8),bones=read<unsigned>(state,0x1d4);
+        const auto groupCount=read<unsigned>(state,0x14);
+        auto* transforms=read<Tr*>(state,0);
+        if(!transforms || posed<2 || posed>bones || bones>maxWeaponBones ||
+           !groupCount || groupCount>maxWeaponGroups)return -1;
+        const unsigned transformCount=2*posed+1;
+        const auto* slots=reinterpret_cast<const int16_t*>(transforms+transformCount);
+        const auto* groups=static_cast<const uint8_t*>(state)+0x18;
+        if(source){
+            std::memcpy(weaponPose.transforms,transforms,transformCount*sizeof(Tr));
+            std::memcpy(weaponPose.slots,slots,bones*sizeof(*slots));
+            std::memcpy(weaponPose.groups,groups,groupCount*sizeof(void*));
+            weaponPose.bones=bones;
+            weaponPose.posed=posed;
+            weaponPose.groupCount=groupCount;
+            weaponPose.time=now;
+            return 0;
+        }
+        if(!weaponPose.time || now-weaponPose.time>50 || weaponPose.bones!=bones ||
+           weaponPose.posed!=posed || weaponPose.groupCount!=groupCount ||
+           std::memcmp(groups,weaponPose.groups,groupCount*sizeof(void*)) ||
+           std::memcmp(slots,weaponPose.slots,bones*sizeof(*slots)) || slots[0]!=0)return -1;
+        return copyWeaponMechanism(weaponPose.transforms,transforms,posed);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+}
+
+void updateWeaponPose(void* state){
+    if(!state || (state!=rightWeaponPose.load() && state!=leftWeaponPose.load()))return;
+    const auto now=GetTickCount64();
+    if(now>=weaponPoseUntil.load() || now>=deadline.load())return;
+    const std::scoped_lock lock(weaponPoseMutex);
+    if(now>=weaponPoseUntil.load())return;
+    if(state==rightWeaponPose.load()){
+        if(transferWeaponPose(state,GetTickCount64(),true)>=0)++weaponPoseReads;
+        else weaponPose.time=0;
+    }else if(state==leftWeaponPose.load()){
+        ++weaponPosePasses;
+        const int bones=transferWeaponPose(state,GetTickCount64(),false);
+        if(bones<0)++weaponPoseRejected;
+        if(bones>0){
+            ++weaponPoseCopies;
+            weaponPoseBones+=bones;
+        }
+    }
 }
 
 void* ownerSkeleton(const void* owner){
@@ -308,7 +405,9 @@ void applyJob(void* job,Stage stage){
 uintptr_t pose(void* state,float* frame,const Record* records,uintptr_t defaults){
     const bool valid=readable(frame) && readable(records) && reinterpret_cast<uintptr_t>(frame)%16==0;
     applyStage({state,frame,records},Stage::pose,valid);
-    return original(state,frame,records,defaults);
+    const auto result=original(state,frame,records,defaults);
+    updateWeaponPose(state);
+    return result;
 }
 uint8_t fastPose(void* job){
     applyJob(job,Stage::fast);
@@ -433,6 +532,12 @@ void bindShots(const ReplicaRequest& request,vise::NativeHandle left){
     shotOwner=shotBinding.owner;
 }
 
+void armBoundWeaponPose(const ShotBinding& binding){
+    const std::scoped_lock lock(shotMutex);
+    if(binding.owner==shotBinding.owner && binding.right==shotBinding.right && binding.left==shotBinding.left)
+        armWeaponPose(binding.right,binding.left);
+}
+
 void* weaponRuntime(void* physical){
     if(!physical)return nullptr;
     const auto* component=weaponComponent(read<uint32_t>(physical,0x9c));
@@ -509,6 +614,8 @@ LeftShot dispatchLeft(const ShotBinding& binding,void* weapon,const ShotArgs& ri
         stockAnimationController=read<const void*>(weapon,0x780)!=nullptr;
         replicaAnimationController=read<const void*>(leftWeapon,0x780)!=nullptr;
         if(!accepted)return LeftShot::refused;
+        // Pair the two rendered mechanism poses only after a confirmed left shot.
+        armBoundWeaponPose(binding);
         return spawned?LeftShot::projectile:LeftShot::accepted;
     }__except(EXCEPTION_EXECUTE_HANDLER){
         emittingLeftShot=false;
@@ -586,6 +693,13 @@ void clearReplica(){
         const std::scoped_lock lock(shotMutex);
         shotBinding={};
     }
+    {
+        const std::scoped_lock lock(weaponPoseMutex);
+        weaponPoseUntil=0;
+        rightWeaponPose=nullptr;
+        leftWeaponPose=nullptr;
+        weaponPose.time=0;
+    }
     const auto old=replica;
     replica={};
     ++desired.generation;
@@ -634,6 +748,7 @@ void VISE_CALL replicaEvent(void*,vise_str_view_t,vise_str_view_t payload){
     if(!payload.data || payload.len!=1)return;
     if(payload.data[0]=='0'){clearReplica();return;}
     if(payload.data[0]=='2' || payload.data[0]=='3'){
+        if(payload.data[0]=='3')weaponPoseUntil=0;
         if(!replica.valid())return;
         if(auto object=resolvePhysical(&replica))
             setVisibilityReason(object,holsterVisibilityReason,payload.data[0]=='2',true);
@@ -911,6 +1026,14 @@ void VISE_CALL tick(void*,double dt){
                       stockAnimationController.load(),replicaAnimationController.load());
         host.log(faults?VISE_LOG_WARN:VISE_LOG_INFO,line);
     }
+    const auto poseShots=weaponPoseShots.exchange(0),bound=weaponPoseBound.exchange(0),reads=weaponPoseReads.exchange(0),
+               passes=weaponPosePasses.exchange(0),copies=weaponPoseCopies.exchange(0),
+               bones=weaponPoseBones.exchange(0),poseRejections=weaponPoseRejected.exchange(0);
+    if(poseShots || reads || passes){
+        std::snprintf(line,sizeof line,"[DTweaponAnim] shots=%u rigs=%u rightPoses=%u leftPoses=%u copied=%u bones=%u rejected=%u",
+                      poseShots,bound,reads,passes,copies,bones,poseRejections);
+        host.log(VISE_LOG_INFO,line);
+    }
     for(unsigned i=0;i<std::size(stages);i++){
         auto& stage=stages[i];
         const auto count=stage.seen.exchange(0);
@@ -946,7 +1069,7 @@ void VISE_CALL tick(void*,double dt){
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     host=vise::Host(api);
     if(auto st=host.check();st!=VISE_OK)return st;
-    if(auto st=vise::fill_info(info,"double-trouble-pose","0.7.0","Double Trouble");st!=VISE_OK)return st;
+    if(auto st=vise::fill_info(info,"double-trouble-pose","0.1.0","Double Trouble");st!=VISE_OK)return st;
     vise_target_image_info_v1 img{};
     if(!host.has_hooks() || !host.has_events() || host.target_image(&img)!=VISE_OK ||
        !img.base_address || img.image_size!=184995840 || img.coff_timestamp!=0x6AF783D4 ||
@@ -1028,6 +1151,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     }
     hudScreenVisible=reinterpret_cast<HudScreenVisible*>(img.base_address+0xe87b0);
     resolvePhysical=reinterpret_cast<Resolve*>(img.base_address+0x350170);
+    const uint8_t drawableStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x46,0x5c,0x7e,0xff,
+                                   0x48,0x85,0xc0,0x74,0x1e};
+    if(!std::memcmp(base+0xc51680,drawableStart,sizeof drawableStart))
+        resolveDrawable=reinterpret_cast<Resolve*>(img.base_address+0xc51680);
     setVisibilityReason=reinterpret_cast<SetVisibilityReason*>(img.base_address+0xba2f00);
     getScriptOwner=reinterpret_cast<GetScriptOwner*>(img.base_address+0x4f61e80);
     exportEntity=reinterpret_cast<ExportEntity*>(img.base_address+0x2a6520);

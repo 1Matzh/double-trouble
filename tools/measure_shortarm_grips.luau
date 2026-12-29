@@ -1,7 +1,13 @@
--- VISE development test. Use the F3 menu in free roam to measure the game's stock
+-- Double Trouble
+-- Copyright (c) 2026 1Matzh. All rights reserved.
+-- Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
+-- See LICENSE in the repository or the release package for the full terms.
+
+-- VISE development test. Press F3 in free roam to measure the game's stock
 -- shortarms on the playable character in a disposable test save.
 -- The test is excluded from the mod package.
 local WeaponHelpers=require("weapon_helpers")
+local uniqueVariants=require("shortarm_variants")
 local call=vise.native.call
 local rightHand=0xB35ABA83-4294967296
 local leftHand=0xA49BBD43-4294967296
@@ -18,8 +24,13 @@ local catalog={
     0x63900E61,0xB0942FB7,0x796A1F2A,0xA96D4140,0x40C2BFB8,
     0x78F78BAD,0x5EA6E528,0x3B209582,0x42A2194A,0x9B877501,0xEDDA1BF8,0x817F229B,
     0xF591E1D5,0xCECD88AB,
+    0x5AAE9333,0x6AF53031,
 }
 local calibrationEvent="double_trouble:calibration"
+local shortarmPoints={0,2,3}
+local guidBuffer=buffer.create(16)
+local emptyGuid=string.rep("\0",16)
+local testCopyRemoveReason=0x8C646009 -- Stock inventory removal reason on 1.0.2.1.
 local run
 local toggleRequested=false
 
@@ -87,18 +98,78 @@ local function measure(player,source)
 end
 
 local function eligibleShortarms()
-    local queue,known={},{}
+    local queue,known,baseSpecs={},{},{}
     local function add(id)
         if not known[id] and not excludedSpecs[id] and call("WEAPON::IS_WEAPON_VALID","u32->b",id)
            and call("WEAPON::_IS_WEAPON_A_SHORTARM","u32->b",id) then
             known[id]=true
-            table.insert(queue,id)
+            table.insert(baseSpecs,id)
+            table.insert(queue,{spec=id})
         end
     end
     for _,id in ipairs(catalog) do add(id) end
     for _,id in ipairs(WeaponHelpers.list()) do add(id) end
-    if not (known[catalog[1]] and known[catalog[2]]) then return end
-    return queue
+    if #baseSpecs==0 then return end
+    for _,id in ipairs(baseSpecs) do
+        local family=uniqueVariants[id]
+        if not family then continue end
+        for _,variant in ipairs(family.variants) do
+            local wanted={[variant.id]=true}
+            for _,mod in ipairs(variant.mods) do wanted[mod]=true end
+            local extras={}
+            for _,slot in ipairs(family.slots) do
+                local used=false
+                for _,mod in ipairs(slot) do
+                    if wanted[mod] then used=true break end
+                end
+                if used then
+                    for _,mod in ipairs(slot) do
+                        if not wanted[mod] then table.insert(extras,mod) end
+                    end
+                end
+            end
+            table.insert(queue,{spec=id,variant=variant,extras=extras})
+        end
+    end
+    return queue,#baseSpecs
+end
+
+local function hasMod(source,mod)
+    return call("WEAPON::_IS_WEAPON_MOD_ON_WEAPON_OBJECT","h,u32->b",source,mod)
+end
+
+local function modArray(mods)
+    local data=buffer.create(40+4*#mods)
+    buffer.writeu32(data,8,#mods)
+    buffer.writeu32(data,16,4)
+    for i,mod in ipairs(mods) do buffer.writeu32(data,40+4*(i-1),mod) end
+    return data
+end
+
+local function variantChanges(entry,source)
+    local remove,add={},{}
+    for _,mod in ipairs(entry.extras) do
+        if hasMod(source,mod) then table.insert(remove,mod) end
+    end
+    for _,mod in ipairs(entry.variant.mods) do
+        if not hasMod(source,mod) then table.insert(add,mod) end
+    end
+    return remove,add
+end
+
+local function identifyOwnedVariant(spec,source)
+    local family=uniqueVariants[spec]
+    if not family then return end
+    local best=nil
+    for _,variant in ipairs(family.variants) do
+        if hasMod(source,variant.id) then return variant end
+        local complete=true
+        for _,mod in ipairs(variant.mods) do
+            if not hasMod(source,mod) then complete=false break end
+        end
+        if complete and (not best or #variant.mods>#best.mods) then best=variant end
+    end
+    return best
 end
 
 local function finish(message)
@@ -113,6 +184,27 @@ local function leftHandBag(player)
        and call("ENTITY::GET_CARRIABLE_ENTITY_STATE","h->u32",bag)==5 then return bag end
 end
 
+local function guidAt(player,point)
+    if not call("WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT","h,buf,i32,b->b",player,guidBuffer,point,false) then return end
+    local guid=buffer.tostring(guidBuffer)
+    if guid~=emptyGuid then return guid end
+end
+
+local function carriedGuids(player)
+    local guids={}
+    for _,point in ipairs(shortarmPoints) do
+        local guid=guidAt(player,point)
+        if guid then guids[guid]=true end
+    end
+    return guids
+end
+
+local function weaponSpec(object)
+    if object and vise.native.handle_valid(object) and call("ENTITY::DOES_ENTITY_EXIST","h->b",object) then
+        return call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",object)
+    end
+end
+
 local function start(player)
     if not (player and vise.native.handle_valid(player))
        or call("PED::IS_PED_DEAD_OR_DYING","h,b->b",player,true)
@@ -123,32 +215,128 @@ local function start(player)
     end
     local bag=leftHandBag(player)
     if not bag then log("Hold a bag in the left hand before starting the test.") return end
-    local queue=eligibleShortarms()
-    if not queue then log("The two reference weapons are unavailable.") return end
-    run={player=player,bag=bag,queue=queue,index=0,success=0,nextRead=0}
+    local queue,bases=eligibleShortarms()
+    if not queue then log("No eligible shortarms were found in the game catalog.") return end
+    run={player=player,bag=bag,queue=queue,index=0,success=0,nextRead=0,testCopies={}}
     reportStatus()
-    log(string.format("Queued %d shortarms on the playable character. The test can replace inventory weapons.",#queue))
+    log(string.format("Queued %d configurations (%d shortarms, %d unique variants). The test can change inventory weapons.",
+        #queue,bases,#queue-bases))
 end
 
 local function advance(now)
     while true do
         run.index+=1
-        local id=run.queue[run.index]
-        if not id then
+        local entry=run.queue[run.index]
+        if not entry then
             finish(string.format("Finished with %d/%d player one-hand captures.",run.success,#run.queue))
             return
         end
-        log(string.format("Testing %d/%d: %08X.",run.index,#run.queue,id))
+        local id=entry.spec
+        local label=if entry.variant then string.format("%08X variant %08X",id,entry.variant.id)
+                    else string.format("%08X",id)
+        log(string.format("Testing %d/%d: %s.",run.index,#run.queue,label))
         local player=run.player
-        if call("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",player,id,0,false)
-           or call("VISE::_GIVE_ITEM_TO_PED","h,u32,i32,i32->i32",player,id,1,2)==1 then
-            run.id,run.source,run.candidate,run.samples=id,nil,nil,0
-            run.deadline,run.nextEquip,run.nextRead=now+9,now+.5,now+.10
+        local alreadyOwned=not entry.variant and call("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",player,id,0,false)
+        if entry.variant or alreadyOwned or call("VISE::_GIVE_ITEM_TO_PED","h,u32,i32,i32->i32",player,id,1,2)==1 then
+            run.entry,run.label,run.source,run.candidate,run.samples=entry,label,nil,nil,0
+            run.variantStage,run.variantRetryUntil=1,nil
+            run.preexistingGuids,run.preexistingSource,run.copyGuid,run.retiringGuid=nil,nil,nil,nil
+            run.copyConfirmed,run.copyInSlot=false,false
+            run.deadline,run.nextEquip,run.nextRead=now+(if entry.variant then 14 else 9),now+.5,now+.10
             run.waiting="Waiting for the weapon to draw."
+            if entry.variant then
+                local copy=run.testCopies[id]
+                if copy and carriedGuids(player)[copy] then
+                    call("WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID","h,buf,u32->i32",
+                        player,buffer.fromstring(copy),testCopyRemoveReason)
+                    run.retiringGuid=copy
+                    run.waiting="The previous test copy did not leave the weapon slots."
+                end
+            elseif not alreadyOwned then
+                log(string.format("Requested a test copy of base weapon %08X.",id))
+            end
             return
         end
-        log(string.format("Skipped %08X. The game refused the test weapon.",id))
+        log(string.format("Skipped %s. The game refused the test weapon.",label))
     end
+end
+
+local function requestVariantCopy(now,player,entry)
+    local guids=carriedGuids(player)
+    if run.retiringGuid and guids[run.retiringGuid] then return true end
+    run.preexistingGuids=guids
+    run.preexistingSource=call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",player,0)
+    if call("VISE::_GIVE_ITEM_TO_PED","h,u32,i32,i32->i32",player,entry.spec,1,2)~=1 then return false end
+    run.waiting="The requested copy did not appear as a new weapon instance."
+    run.nextEquip=now+.5
+    log(string.format("Requested a fresh base weapon for %s.",run.label))
+    return true
+end
+
+local function freshDrawnCopy(now,player,entry,source,drawn)
+    local guid=if drawn and source~=run.preexistingSource then guidAt(player,0) else nil
+    if guid and not run.preexistingGuids[guid] and (not run.copyGuid or guid==run.copyGuid) then
+        run.testCopies[entry.spec]=guid
+        if not run.copyConfirmed then log("Confirmed a new weapon instance for "..run.label..".") end
+        run.copyGuid=guid
+        run.copyConfirmed=true
+        return true
+    end
+    if now<run.nextEquip then return false end
+    run.nextEquip=now+1
+    for _,point in ipairs(shortarmPoints) do
+        local candidate=guidAt(player,point)
+        if not candidate or run.preexistingGuids[candidate] or (run.copyGuid and candidate~=run.copyGuid) then continue end
+        local object=call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",player,point)
+        if weaponSpec(object)~=entry.spec then continue end
+        if not run.copyInSlot then log(string.format("Found a new weapon in slot %d for %s.",point,run.label)) end
+        run.copyInSlot=true
+        run.testCopies[entry.spec]=candidate
+        if drawn then
+            -- The hash-based equip can prefer the old instance of this spec.
+            call("WEAPON::SET_CURRENT_PED_WEAPON_BY_GUID","h,buf,b,i32,b,b,i32->",
+                player,buffer.fromstring(candidate),true,0,false,false,4)
+            return false
+        end
+        break
+    end
+    if call("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",player,entry.spec,0,false) then
+        call("WEAPON::SET_CURRENT_PED_WEAPON","h,u32,b,i32,b,b,i32->",
+            player,entry.spec,true,0,false,false,4)
+    end
+    return false
+end
+
+local function describeMods(mods)
+    local ids={}
+    for _,mod in ipairs(mods) do table.insert(ids,string.format("%08X",mod)) end
+    return table.concat(ids,",")
+end
+
+local function configureVariant(now,entry,source)
+    local remove,add=variantChanges(entry,source)
+    if #remove==0 and #add==0 then return true end
+    run.waiting=string.format("Unverified components. Missing [%s]. Conflicting [%s].",
+        describeMods(add),describeMods(remove))
+    run.candidate,run.samples=nil,0
+
+    -- Give the native unique modifier a chance to resolve its own recipe.
+    -- The explicit components cover variants that only expose the recipe.
+    local stage=run.variantStage
+    if (stage==1 or stage==3) and #remove>0 then
+        call("WEAPON::_REMOVE_WEAPON_OBJECT_COMPONENTS","h,buf->b",source,modArray(remove))
+        run.variantStage=stage+1
+    elseif stage<=2 then
+        call("WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS","h,buf->b",source,modArray({entry.variant.id}))
+        run.variantStage=3
+    elseif stage<=4 then
+        if #add>0 then call("WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS","h,buf->b",source,modArray(add)) end
+        run.variantStage,run.variantRetryUntil=5,now+2
+    elseif now>=run.variantRetryUntil then
+        return false,true
+    end
+    run.nextRead=now+.65
+    return false,false
 end
 
 local function referenceMatches(grip,reference)
@@ -161,19 +349,32 @@ local function referenceMatches(grip,reference)
 end
 
 local function sample(now)
-    local ped,id=run.player,run.id
+    local ped,entry=run.player,run.entry
+    local id=entry.spec
     if now>=run.deadline then
-        log(string.format("Skipped %08X. %s",id,run.waiting))
+        log(string.format("Skipped %s. %s",run.label,run.waiting))
         advance(now)
         return
     end
+    if entry.variant and not run.preexistingGuids then
+        if not requestVariantCopy(now,ped,entry) then
+            log(string.format("Skipped %s. The game refused the new test copy.",run.label))
+            advance(now)
+        end
+        return
+    end
     local source=call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX","h,i32->h",ped,0)
-    local drawn=source and vise.native.handle_valid(source) and call("ENTITY::DOES_ENTITY_EXIST","h->b",source)
-        and call("WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT","h->u32",source)==id
+    local drawn=weaponSpec(source)==id
+    if entry.variant and not freshDrawnCopy(now,ped,entry,source,drawn) then
+        run.waiting=if run.copyInSlot then "A new weapon reached the holster but was not drawn."
+                    else "No new weapon instance was confirmed in the carry slots."
+        run.source,run.candidate,run.samples=nil,nil,0
+        return
+    end
     if not drawn or not call("ENTITY::IS_ENTITY_VISIBLE","h->b",source) then
         run.waiting=if drawn then "The weapon entity stayed invisible." else "The weapon did not draw."
         run.source,run.candidate,run.samples=nil,nil,0
-        if now>=run.nextEquip and call("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",ped,id,0,false) then
+        if not entry.variant and now>=run.nextEquip and call("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",ped,id,0,false) then
             call("WEAPON::SET_CURRENT_PED_WEAPON","h,u32,b,i32,b,b,i32->",ped,id,true,0,false,false,4)
             run.nextEquip=now+1
         end
@@ -182,8 +383,17 @@ local function sample(now)
     run.waiting="No stable grip was measured on the visible weapon."
     if source~=run.source then
         run.source,run.candidate,run.samples=source,nil,0
+        run.variantStage,run.variantRetryUntil=1,nil
         run.nextRead=now+.65
         return
+    end
+    if entry.variant then
+        local ready,exhausted=configureVariant(now,entry,source)
+        if exhausted then
+            log(string.format("Skipped %s. %s",run.label,run.waiting))
+            advance(now)
+        end
+        if not ready then return end
     end
     if call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)>.18 or call("PED::_IS_PED_AIMING","h->b",ped)
        or call("PED::IS_PED_RELOADING","h->b",ped) then
@@ -205,37 +415,48 @@ local function sample(now)
     end
     run.samples+=1
     if run.samples<5 then return end
-    local values=string.format("[0x%08X]={%.4f,%.4f,%.4f,%.4f,%.4f,%.4f},",
-        id,grip[1],grip[2],grip[3],grip[4],grip[5],grip[6])
     local left={call("PED::GET_PED_BONE_COORDS","h,i32,v3->v3",ped,leftHand,0,0,0)}
     local right={call("PED::GET_PED_BONE_COORDS","h,i32,v3->v3",ped,rightHand,0,0,0)}
     local between=delta(left,right)
     local wristDistance=math.sqrt(dot(between,between))
     local separateHands=wristDistance>=.20
     if run.index<=2 or not separateHands then
-        log(string.format("Pose %08X: wrists %.1f cm apart (%s).",
-            id,wristDistance*100,if separateHands then "separate" else "close"))
+        log(string.format("Pose %s: wrists %.1f cm apart (%s).",
+            run.label,wristDistance*100,if separateHands then "separate" else "close"))
     end
     if separateHands then
         run.success+=1
-        local reference=referenceGrips[id]
-        if reference then
-            log((if referenceMatches(grip,reference) then "Reference matched. " else "One-hand grip differs from the existing reference. ")..values)
+        local variant=entry.variant or identifyOwnedVariant(id,source)
+        local values=string.format("{%.4f,%.4f,%.4f,%.4f,%.4f,%.4f}",
+            grip[1],grip[2],grip[3],grip[4],grip[5],grip[6])
+        if variant then
+            local model=call("ENTITY::GET_ENTITY_MODEL","h->u64",source)
+            log(string.format("Measured player one-hand variant [0x%08X][0x%08X]=%s model=%s",
+                id,variant.id,values,tostring(model)))
+            if not entry.variant then log("The owned weapon matched a unique configuration; no base grip was recorded.") end
+        else
+            local row=string.format("[0x%08X]=%s,",id,values)
+            local reference=referenceGrips[id]
+            if reference then
+                log((if referenceMatches(grip,reference) then "Reference matched. " else "One-hand grip differs from the existing reference. ")..row)
+            end
+            log("Measured player one-hand "..row)
         end
-        log("Measured player one-hand "..values)
     else
-        log(string.format("Skipped %08X. Wrists did not separate in the sampled pose.",id))
+        log(string.format("Skipped %s. Wrists did not separate in the sampled pose.",run.label))
     end
     advance(now)
 end
 
 vise.on_tick(function()
+    if vise.input.just_pressed("F3") then toggleRequested=true end
     if not run and not toggleRequested then return end
     if not vise.native.available() then return end
     local player=call("PLAYER::PLAYER_PED_ID","->h")
     if toggleRequested then
         toggleRequested=false
-        if run then finish("Test cancelled.") else start(player) end
+        if run then finish(string.format("Test cancelled at %d/%d after %d captures.",run.index,#run.queue,run.success))
+        else start(player) end
     end
     if not run then return end
     if player~=run.player or call("CAMERA::IS_SCREEN_FADED_OUT","->b")
@@ -249,8 +470,8 @@ vise.on_tick(function()
     run.nextRead=now+.10
     if leftHandBag(player)~=run.bag then
         finish("Test stopped because the original bag left the left hand.")
-    elseif run.id then sample(now)
+    elseif run.entry then sample(now)
     else advance(now) end
 end)
 
-log("Automatic player one-hand test available in the F3 diagnostics menu.")
+log("Press F3 in free roam to start or cancel the player one-hand test.")
