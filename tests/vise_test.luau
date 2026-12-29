@@ -1,8 +1,10 @@
-local k17,deadringer,knife=0x5875B5DC,0x63900E61,0x4321
+local es9,compact,knife=0x362C337E,0x241C85A2,0x4321
+local k17,unmeasured=0x5875B5DC,0x5AAE9333
 local legacy=0x893068AE
 local ped,source,ordinary,secondPistol,clone,apple="ped","source","other","second pistol","clone","apple"
-local selected,slot2,slot3=k17,0,deadringer
+local selected,slot2,slot3=es9,0,compact
 local selectedInstance,firstInstance,secondInstance
+local handInstance
 local attached,visible,ready,mirror,closed=false,false,false,false,false
 local offhand,task,keys=nil,false,{}
 local tick,render,unload
@@ -11,44 +13,33 @@ local footerLabel
 local footerProgress=0
 local footerLabels={"Equip Dual Wield","Unequip Dual Wield"}
 local builds,deletes,pauses=0,0,0
-local attachmentCount,gripReads,lastGrip=0,0,nil
-local invalidGrip=false
-local nativeGrips={
-    [source]={.094,.022,-.037,-1.1166,.7183,.7203},
-    [ordinary]={.077,-.008,-.051,-.89,-.15,.24},
-    [secondPistol]={.095,.019,-.035,-1.11,.71,.73},
+local calibrationRequests=0
+local attachmentCount,lastGrip=0,nil
+local expectedGrips={
+    [es9]={.1025,.0340,.0331,-1.1079,-2.3614,-2.3914},
+    [compact]={.1083,.0494,.0292,-1.2665,-2.5267,-2.6092},
+    [k17]={.1325,.0325,.0438,-1.1079,-2.3615,-2.3915},
 }
 local now=0
 local function runEvent(name,value)
     assert(events[name],name)(value)
 end
 
-local types={[source]=k17,[ordinary]=deadringer,[secondPistol]=k17,[clone]=k17}
-local defaultInstances={[k17]=string.rep("K",16),[deadringer]=string.rep("D",16)}
+local types={[source]=es9,[ordinary]=compact,[secondPistol]=es9,[clone]=es9}
+local defaultInstances={[es9]=string.rep("K",16),[compact]=string.rep("D",16),
+    [k17]=string.rep("P",16),[unmeasured]=string.rep("U",16)}
 local actualClone=string.rep("R",16)
 local function isClone(h) return h==actualClone end
 
 local function drawnWeapon()
-    if selected==deadringer then return ordinary end
-    if selected==k17 then return if secondInstance and selectedInstance==secondInstance then secondPistol else source end
+    if selected==compact or selected==k17 or selected==unmeasured then return ordinary end
+    if selected==es9 then return if secondInstance and selectedInstance==secondInstance then secondPistol else source end
 end
 
-local handScale=.942
-local function world(x,y,z) return 600-y,310+x,24+z end
-local function nativeWeaponPoint(h,x,y,z)
-    local t=assert(nativeGrips[h])
-    local rx,ry,rz=t[4],t[5],t[6]
-    x,z=x*math.cos(ry)+z*math.sin(ry),z*math.cos(ry)-x*math.sin(ry)
-    y,z=y*math.cos(rx)-z*math.sin(rx),y*math.sin(rx)+z*math.cos(rx)
-    x,y=x*math.cos(rz)-y*math.sin(rz),x*math.sin(rz)+y*math.cos(rz)
-    return world(t[1]*handScale+x+(if invalidGrip then .4 else 0),t[2]*handScale+y,t[3]*handScale+z)
-end
-local function assertGrip(h)
-    local t=assert(nativeGrips[h])
-    assert(math.abs(lastGrip[1]-t[1])<1e-5 and math.abs(lastGrip[2]-t[2])<1e-5
-        and math.abs(lastGrip[3]+t[3])<1e-5, "The replica needs the selected weapon's mirrored local offset")
-    assert(math.abs(lastGrip[4]-t[4])<1e-5 and math.abs(math.cos(lastGrip[5]-t[5])+1)<1e-5
-        and math.abs(math.cos(lastGrip[6]-t[6])+1)<1e-5, "The model needs a proper mirrored orientation")
+local function assertGrip(id)
+    for index,value in ipairs(assert(expectedGrips[id])) do
+        assert(math.abs(lastGrip[index]-value)<1e-6, "The replica must use the fixed mount for the selected weapon")
+    end
 end
 
 local vise
@@ -71,6 +62,20 @@ vise={
     events={
         on=function(name,callback) events[name]=callback end,
         emit=function(name,value)
+            if name=="double_trouble:calibration:query" then
+                runEvent("double_trouble:calibration:status",false)
+                return
+            end
+            if name=="double_trouble:calibration:toggle" then
+                calibrationRequests+=1
+                return
+            end
+            if name=="double_trouble:aim:barrel" then
+                local x,y,z=value[1],value[2],value[3]
+                assert(attached and #value==3 and math.abs(x*x+y*y+z*z-1)<1e-5,
+                    "Aim must use the fixed mount's normalized barrel axis")
+                return
+            end
             if name=="double_trouble:wheel:footer" then
                 assert(type(value)=="number" and value%1==0, "The VISE host event requires a JSON integer")
                 footerLabel=if value==0 then nil else assert(footerLabels[math.floor(value/1000)])
@@ -122,31 +127,22 @@ vise={
             if name=="ENTITY::DOES_ENTITY_EXIST" then return a==ped or a==source or a==ordinary or a==secondPistol or a==apple or (isClone(a) and ready) end
             if name=="WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX" then
                 if b==0 then return drawnWeapon() end
-                if b==2 then return if slot2==k17 then source elseif slot2==deadringer then ordinary else nil end
-                if b==3 then return if slot3==k17 then secondPistol elseif slot3==deadringer then ordinary else nil end
+                if b==2 then return if slot2==es9 then source elseif slot2==compact or slot2==k17 or slot2==unmeasured then ordinary else nil end
+                if b==3 then return if slot3==es9 then secondPistol elseif slot3==compact then ordinary else nil end
             end
             if name=="WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT" then
-                local instance=if c==2 then firstInstance or defaultInstances[slot2]
+                local instance=if c==0 then handInstance or selectedInstance or defaultInstances[selected]
+                    elseif c==2 then firstInstance or defaultInstances[slot2]
                     else secondInstance or defaultInstances[slot3]
                 if instance then buffer.writestring(b,0,instance) end
                 return instance~=nil
             end
             if name=="WEAPON::_GET_WEAPON_TYPE_FROM_OBJECT" then return types[if isClone(a) then clone else a] end
-            if name=="WEAPON::_IS_WEAPON_A_SHORTARM" then return a==k17 or a==deadringer end
             if name=="TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION" then return task end
             if name=="TASK::GET_IS_TASK_ACTIVE" then return false end
             if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND" then return offhand or (if attached then actualClone else nil) end
             if name=="ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return drawnWeapon() end
             if name=="PED::GET_PED_BONE_INDEX" then return if b==0xA49BBD43-4294967296 then 10 else 20 end
-            if name=="PED::GET_PED_BONE_COORDS" then
-                assert(a==ped and b==0xB35ABA83-4294967296)
-                local y,z=...
-                return world(c*handScale,y*handScale,z*handScale)
-            end
-            if name=="ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS" then
-                gripReads+=1
-                return nativeWeaponPoint(a,b,c,...)
-            end
             if name=="ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY" then assert(isClone(a) and b==ped) return attached end
             if name=="ENTITY::SET_ENTITY_VISIBLE" then assert(isClone(a) and b==true and visible) return end
             if name=="ENTITY::ATTACH_ENTITY_TO_ENTITY" then
@@ -218,16 +214,17 @@ hold(12)
 assert(footerLabel=="Unequip Dual Wield")
 assert(builds==0)
 wheel(false)
-step(12)
-assert(builds==1 and visible and mirror)
-assertGrip(source)
-local stableCount,stableReads=attachmentCount,gripReads
-local savedGrip=nativeGrips[source]
-nativeGrips[source]={.122,.056,-.019,-.66,.38,.61}
+for _=1,6 do
+    if builds==1 then break end
+    step(1)
+end
+assert(builds==1 and ready and not visible)
+step(1)
+assert(builds==1 and visible and mirror, "The first draw must attach as soon as the left replica is ready")
+assertGrip(es9)
+local stableCount=attachmentCount
 step(16)
-assert(gripReads==stableReads and attachmentCount==stableCount and visible and mirror,
-    "A changed native pose must not resample or move the attached replica")
-nativeGrips[source]=savedGrip
+assert(attachmentCount==stableCount and visible and mirror, "The attachment must own the transform across ticks")
 
 offhand,task=apple,true
 step(2)
@@ -235,11 +232,11 @@ assert(not mirror and not visible and deletes==0)
 offhand,task=nil,false
 step(2)
 assert(mirror and visible and builds==1)
-assert(gripReads==stableReads and attachmentCount==stableCount, "Resuming an attached replica must keep its fixed mount")
+assert(attachmentCount==stableCount, "Resuming an attached replica must keep its fixed mount")
 attached=false
 step(2)
-assert(gripReads==stableReads and attachmentCount==stableCount+1, "A lost attachment must reuse the mount")
-assertGrip(source)
+assert(attachmentCount==stableCount+1, "A lost attachment must reuse the mount")
+assertGrip(es9)
 wheel(true,.413,.225)
 assert(not mirror and not visible)
 assert(footerLabel=="Unequip Dual Wield")
@@ -256,16 +253,15 @@ step(20)
 assert(builds==1, "A different closed-wheel selection must discard the hold")
 wheel(true,.559,.331)
 hold(12)
-selected,slot2,slot3=deadringer,k17,0
-invalidGrip=true
+selected,slot2,slot3=compact,es9,0
+handInstance=defaultInstances[es9]
 wheel(false)
 step(12)
-assert(builds==2 and mirror and visible)
-assert(math.abs(lastGrip[1]-.0998)<1e-5, "The first draw must still appear if the native sample is unavailable")
-stableCount,stableReads=attachmentCount,gripReads
-invalidGrip=false
-step(8)
-assert(gripReads==stableReads and attachmentCount==stableCount, "A visible fallback must stay fixed for that draw")
+assert(builds==1 and not mirror and not visible, "The inventory selection can lead the native hand slot")
+handInstance=nil
+step(2)
+assert(builds==2 and mirror and visible, "The compact weapon must attach immediately after the hand slot becomes ready")
+assertGrip(compact)
 selected=knife
 step(2)
 assert(not mirror and not visible and deletes==2)
@@ -276,7 +272,7 @@ step(1)
 assert(not footerLabel, "The native command must stay off the Items tab")
 assert(footerProgress==0)
 hold(12)
-selected=k17
+selected=es9
 wheel(false)
 step(12)
 assert(builds==2, "The Items tab must never create a replica")
@@ -286,10 +282,10 @@ selected=legacy
 wheel(false)
 step(20)
 assert(builds==2, "A legacy selection must never create a replica")
-selected=deadringer
+selected=compact
 step(12)
 assert(builds==3 and mirror)
-assertGrip(ordinary)
+assertGrip(compact)
 closed=true
 step(2)
 closed=false
@@ -297,7 +293,7 @@ step(12)
 assert(builds==3 and not mirror and not visible)
 
 -- Two instances with the same weapon type have separate session settings.
-slot2,slot3,selected=k17,k17,k17
+slot2,slot3,selected=es9,es9,es9
 firstInstance,secondInstance=string.rep("A",16),string.rep("B",16)
 selectedInstance=firstInstance
 wheel(true,.413,.225)
@@ -329,15 +325,18 @@ step(1)
 assert(footerLabel=="Equip Dual Wield")
 hold(12)
 wheel(false)
-step(12)
-assert(builds==5 and mirror, "Native highlight takes precedence over mouse coordinates")
-assertGrip(secondPistol)
-stableReads=gripReads
+for _=1,6 do
+    if builds==5 then break end
+    step(1)
+end
+assert(builds==5 and ready and not visible)
+step(1)
+assert(builds==5 and mirror and visible, "Native highlight takes precedence over mouse coordinates")
+assertGrip(es9)
 selectedInstance=firstInstance
-step(12)
-assert(builds==6 and mirror, "Both instances can be enabled independently")
-assert(gripReads==stableReads, "Redrawing an instance must reuse its calibrated mount")
-assertGrip(source)
+step(2)
+assert(builds==6 and mirror and visible, "Both instances reuse the model's grip and keep independent settings")
+assertGrip(es9)
 wheel(true,.413,.225)
 hold(12)
 wheel(false)
@@ -346,8 +345,39 @@ assert(builds==6 and not mirror)
 selectedInstance=secondInstance
 step(12)
 assert(builds==7 and mirror, "Disabling one instance must leave the other enabled")
-wheel(true,.559,.331)
+selected,slot2,slot3=unmeasured,unmeasured,0
+firstInstance,secondInstance,selectedInstance=nil,nil,nil
+types[ordinary]=unmeasured
+local buildsBefore=builds
+wheel(true,.413,.225)
+assert(not footerLabel, "An unmeasured shortarm must not offer Dual Wield")
+hold(12)
+assert(not footerLabel and footerProgress==0)
+wheel(false)
+step(6)
+assert(builds==buildsBefore and not visible and not mirror, "An unmeasured shortarm must not draw a replica")
+selected,slot2=k17,k17
+types[ordinary]=k17
+wheel(true,.413,.225)
+assert(footerLabel=="Equip Dual Wield", "The K17 must be eligible after importing its one-hand grip")
+hold(12)
+wheel(false)
+step(6)
+assert(builds==buildsBefore+1 and visible and mirror)
+assertGrip(k17)
+selected,slot2=es9,es9
+wheel(true,.413,.225)
 assert(footerLabel)
 unload()
 assert(not footerLabel)
-print("VISE mock OK: native footer states, per-instance grips and settings, interaction pause, death and no inventory mutation")
+wheel(false)
+keys.F3="pressed"
+step(1)
+keys.DOWN="pressed"
+step(5)
+keys.DOWN=nil
+keys.ENTER="pressed"
+step(1)
+keys.ENTER=nil
+assert(calibrationRequests==1, "F3 must start the optional calibration through its own menu row")
+print("VISE mock OK: native footer states, fixed weapon grips and per-instance settings, interaction pause, death and no inventory mutation")

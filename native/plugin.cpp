@@ -7,7 +7,8 @@
 #include <cstdio>
 #include <iterator>
 #include <mutex>
-#include "pose.hpp"
+#include "aim.hpp"
+#include "shot.hpp"
 #include "wheel_footer.hpp"
 
 namespace {
@@ -29,10 +30,15 @@ using GetScriptOwner = void(int*);
 using ExportEntity = void(void*,vise::NativeHandle*,int);
 using DeleteWeaponObject = void(void*,bool);
 using UiFieldChanged = void(void*);
+using DispatchShot = uint8_t(void*,const ShotArgs*,void**,uint32_t);
+using WeaponComponent = const void*(uint32_t);
+using TransformPoint = void(V*,const vise::NativeHandle*,const V*);
+using SetWeaponClip = void(void*,int,int);
+using AdvanceWeaponAction = void(void*,const void*,uint32_t);
 vise::Host host{nullptr};
 enum class Stage { pose, fast, expression, clothBefore, clothAfter, count };
 struct StageStats {
-    std::atomic<unsigned> seen{},applied{},skipped{},invalid{},rotations{},rejected{},opposed{};
+    std::atomic<unsigned> seen{},applied{},skipped{},invalid{},rotations{},rejected{};
 };
 StageStats stages[static_cast<unsigned>(Stage::count)];
 struct PoseFrame {
@@ -42,7 +48,8 @@ struct PoseFrame {
     int recordCount{};
     size_t frameFloats=nativeFrameFloats;
 };
-vise_handle_t hooks[5]{},listener{},replicaListener{},replicaHook{},wheelHook{},footerHook{},footerListener{},heartbeat{};
+vise_handle_t hooks[5]{},listener{},replicaListener{},replicaHook{},wheelHook{},footerHook{},footerListener{},barrelListener{},heartbeat{};
+vise_handle_t shotHook{};
 Pass* original;
 Job *fastOriginal,*expressionOriginal,*clothOriginal;
 SocketOccupied* socketOriginal;
@@ -57,21 +64,36 @@ ExportEntity* exportEntity;
 DeleteWeaponObject* deleteWeaponObject;
 HudScreenVisible* hudScreenVisible;
 UiFieldChanged* uiFieldChangedOriginal;
+DispatchShot* dispatchShotOriginal;
+WeaponComponent* weaponComponent;
+TransformPoint *toWeaponLocal,*fromWeaponLocal;
+SetWeaponClip* setWeaponClip;
+AdvanceWeaponAction* advanceWeaponAction;
+const uint32_t* weaponClock;
 std::atomic<int> observedWheelState{-1};
 WheelFooter wheelFooter;
 WheelFooter::Refresh* refreshFooterOriginal;
 const uint8_t* image;
 Scratch work;
 Map mapping;
-ArmSwing armSwing;
+AimBlend aimBlend;
+AimPose aimPose;
+V leftBarrel;
 std::mutex poseMutex;
 std::atomic<void*> target{};
 std::atomic<ULONGLONG> deadline{};
-std::atomic<Gait> activeGait{Gait::off};
+std::atomic<bool> activeAim{};
 std::atomic<uint32_t> activePedId{};
 std::atomic<unsigned> socketQueries{},socketReserved{};
 std::atomic<unsigned> helpers{},unpaired{};
 std::atomic<unsigned> skinPaired{},skinMirrored{},branchMask{},failure{};
+std::atomic<unsigned> aimSamples{},aimReleaseSamples{},aimClearanceSamples{};
+enum class LeftShot { projectile, accepted, request, source, replica, geometry, magazine, refused, fault, count };
+std::atomic<unsigned> leftShotCounts[static_cast<unsigned>(LeftShot::count)]{};
+std::atomic<unsigned> replicaClipSyncs{},replicaReady{};
+std::atomic<int> lastStockClip{-1},lastReplicaClip{-1},lastReplicaAction{-1};
+std::atomic<bool> stockAnimationController{},replicaAnimationController{};
+std::atomic<bool> leftFireDisabled{};
 vise::NativeHandle lastPed{};
 void* lastState;
 bool enabled;
@@ -192,7 +214,7 @@ void findShoulder(vise::NativeHandle ped,Map& out){
     }
     for(int j=0;j<skinParentCount;j++)out.skinParent[j].index=indexOf(ped,skinParents[j]);
 }
-int mirrorFrame(const PoseFrame& frame,Stage stage,StageWrites& writes,bool& opposed){
+int mirrorFrame(const PoseFrame& frame,Stage stage,StageWrites& writes){
     const bool fast=stage==Stage::fast;
     const unsigned groups=read<unsigned>(frame.state,0x14);
     const unsigned posed=read<unsigned>(frame.state,0x1d8);
@@ -226,14 +248,24 @@ int mirrorFrame(const PoseFrame& frame,Stage stage,StageWrites& writes,bool& opp
     if(!fast && used!=posed)return 16;
     const int result=mirrorStagePose(work,mapping,int(total),frame.channels,frame.records,int(primary),frame.frameFloats);
     if(result)return result;
-    opposed=applyOppositeSwing(work,mapping,armSwing,activeGait.load(),GetTickCount64(),
-                              stage==Stage::pose || fast,frame.records);
+    const auto now=GetTickCount64();
+    const bool aiming=activeAim.load(),evaluate=stage==Stage::pose || fast;
+    if(evaluate){
+        aimBlend.update(aiming,now);
+        aimPose=solveLeftAim(work,mapping,leftBarrel,aimBlend.weight(),aimBlend.clearanceWeight(now));
+    }
+    // Reuse the full-pose correction during jobs that evaluate sparse tracks.
+    if(now-aimBlend.lastPose<=100 && aimPose.active() && rotateArm(work,mapping.left[1],aimPose.rotation) && evaluate){
+        if(aiming)++aimSamples;
+        else ++aimReleaseSamples;
+        if(aimPose.limited)++aimClearanceSamples;
+    }
     const int nativeRecords=frame.recordCount?frame.recordCount:int(total);
     writes=writeStagePose(work,int(total),frame.channels,frame.records,nativeRecords,frame.frameFloats);
     return 0;
 }
-int checkedMirror(const PoseFrame& frame,Stage stage,StageWrites& writes,bool& opposed){
-    __try {return mirrorFrame(frame,stage,writes,opposed);}
+int checkedMirror(const PoseFrame& frame,Stage stage,StageWrites& writes){
+    __try {return mirrorFrame(frame,stage,writes);}
     __except(EXCEPTION_EXECUTE_HANDLER){return 17;}
 }
 bool activeFor(const void* state){
@@ -251,11 +283,9 @@ void applyStage(const PoseFrame& frame,Stage stage,bool valid){
     const std::lock_guard lock(poseMutex);
     if(!activeFor(frame.state))return;
     StageWrites writes;
-    bool opposed=false;
-    const int result=checkedMirror(frame,stage,writes,opposed);
+    const int result=checkedMirror(frame,stage,writes);
     if(result==0){
         if(writes.rotations || writes.positions || writes.scales)++stats.applied;
-        if(opposed)++stats.opposed;
         stats.rotations+=writes.rotations;
         stats.skipped+=writes.skipped;
         helpers=work.helpers;
@@ -346,7 +376,7 @@ uint64_t weaponModel(vise::NativeHandle weapon){
 }
 
 struct ReplicaRequest {
-    vise::NativeHandle ped,source;
+    vise::NativeHandle ped,source,guid;
     uint32_t type{},generation{};
 };
 
@@ -385,6 +415,123 @@ ReplicaRequest desired,completed;
 vise::NativeHandle replica,completedObject;
 bool streaming{},completionPending{};
 ULONGLONG retryAfter{};
+
+struct ShotBinding {
+    vise::NativeHandle right,left;
+    const void* owner{};
+};
+std::mutex shotMutex;
+ShotBinding shotBinding;
+std::atomic<const void*> shotOwner{};
+thread_local bool emittingLeftShot=false;
+
+void bindShots(const ReplicaRequest& request,vise::NativeHandle left){
+    if(!shotHook.id)return;
+    auto ped=request.ped;
+    const std::scoped_lock lock(shotMutex);
+    shotBinding={request.source,left,resolve(&ped)};
+    shotOwner=shotBinding.owner;
+}
+
+void* weaponRuntime(void* physical){
+    if(!physical)return nullptr;
+    const auto* component=weaponComponent(read<uint32_t>(physical,0x9c));
+    return component?read<void*>(component,0x1f08):nullptr;
+}
+
+const uint8_t* activeClip(const void* weapon){
+    if(!(read<uint8_t>(weapon,0x11cb)&2))return nullptr;
+    const auto selected=read<uint32_t>(weapon,0x338);
+    if(selected>=read<uint16_t>(weapon,0x330))return nullptr;
+    const auto* slots=read<const uint8_t*>(weapon,0x328);
+    return slots?slots+selected*0x14:nullptr;
+}
+
+LeftShot dispatchLeft(const ShotBinding& binding,void* weapon,const ShotArgs& right,uint32_t projectileType){
+    __try {
+        if(!canCopyShot(right,binding.owner))return LeftShot::request;
+        if(!usableShotPoint(*right.muzzle) || !usableShotPoint(*right.destination))return LeftShot::geometry;
+        auto rightHandle=binding.right,leftHandle=binding.left;
+        void* const rightPhysical=resolvePhysical(&rightHandle);
+        if(!rightPhysical || weaponRuntime(rightPhysical)!=weapon)return LeftShot::source;
+        void* const leftPhysical=resolvePhysical(&leftHandle);
+        if(!leftPhysical || leftPhysical==rightPhysical)return LeftShot::replica;
+        void* const leftWeapon=weaponRuntime(leftPhysical);
+        if(!leftWeapon || leftWeapon==weapon || read<uint32_t>(leftWeapon,0x10)!=read<uint32_t>(weapon,0x10) ||
+           read<uint32_t>(leftWeapon,0x14)!=read<uint32_t>(weapon,0x14))return LeftShot::replica;
+        // Transfer the engine's muzzle point through the two identical model
+        // spaces and retain the stock direction from the replica's muzzle.
+        alignas(16) V local{},muzzle{},destination{};
+        toWeaponLocal(&local,&rightHandle,right.muzzle);
+        fromWeaponLocal(&muzzle,&leftHandle,&local);
+        if(!parallelLeftDestination(*right.muzzle,muzzle,*right.destination,local,destination))return LeftShot::geometry;
+        ShotArgs left=right;
+        left.launchTransform=nullptr;
+        left.targetEntity=nullptr;
+        left.muzzle=&muzzle;
+        left.destination=&destination;
+
+        const auto* rightClip=activeClip(weapon);
+        const int stockRounds=rightClip?read<int>(rightClip,0xc):-1;
+        lastStockClip=stockRounds;
+        const auto* leftClip=activeClip(leftWeapon);
+        const auto leftAmmoOwner=read<const void*>(leftWeapon,0x348);
+        if(stockRounds<0 || !leftClip || read<const void*>(leftWeapon,0x340)!=leftPhysical ||
+           read<const void*>(leftWeapon,0x328)==read<const void*>(weapon,0x328) ||
+           (leftAmmoOwner && leftAmmoOwner==read<const void*>(weapon,0x348)))return LeftShot::magazine;
+
+        // The stock trigger authorizes exactly one replay, including a last
+        // round that the right weapon may already have removed from its clip.
+        const int replicaCapacity=read<int>(leftWeapon,0x11a0);
+        if(replicaCapacity<=0)return LeftShot::magazine;
+        const int replayRounds=std::clamp(stockRounds,1,replicaCapacity);
+        if(read<int>(leftClip,0xc)!=replayRounds){
+            setWeaponClip(leftWeapon,replayRounds,-1);
+            const auto* syncedClip=activeClip(leftWeapon);
+            if(!syncedClip || read<int>(syncedClip,0xc)!=replayRounds)return LeftShot::magazine;
+            ++replicaClipSyncs;
+        }
+
+        // Like the equipped weapon, the replica must run its action clock
+        // before the dispatcher checks whether it can fire again.
+        const auto previousAction=read<uint8_t>(leftWeapon,0x1058);
+        advanceWeaponAction(leftWeapon,nullptr,*weaponClock);
+        if(previousAction && !read<uint8_t>(leftWeapon,0x1058))++replicaReady;
+
+        // Replay the shot downstream of the stock trigger and clip accounting.
+        emittingLeftShot=true;
+        void* spawned{};
+        const auto accepted=dispatchShotOriginal(leftWeapon,&left,&spawned,projectileType);
+        emittingLeftShot=false;
+        const auto* currentClip=activeClip(leftWeapon);
+        lastReplicaClip=currentClip?read<int>(currentClip,0xc):-1;
+        lastReplicaAction=read<uint8_t>(leftWeapon,0x1058);
+        stockAnimationController=read<const void*>(weapon,0x780)!=nullptr;
+        replicaAnimationController=read<const void*>(leftWeapon,0x780)!=nullptr;
+        if(!accepted)return LeftShot::refused;
+        return spawned?LeftShot::projectile:LeftShot::accepted;
+    }__except(EXCEPTION_EXECUTE_HANDLER){
+        emittingLeftShot=false;
+        leftFireDisabled=true;
+        return LeftShot::fault;
+    }
+}
+
+uint8_t dispatchShot(void* weapon,const ShotArgs* args,void** projectile,uint32_t projectileType){
+    const auto accepted=dispatchShotOriginal(weapon,args,projectile,projectileType);
+    const auto* owner=shotOwner.load();
+    if(!accepted || !args || !owner || args->owner!=owner || emittingLeftShot || leftFireDisabled.load() ||
+       GetTickCount64()>=deadline.load())return accepted;
+    ShotBinding binding;
+    {
+        const std::scoped_lock lock(shotMutex);
+        binding=shotBinding;
+    }
+    if(binding.owner!=owner)return accepted;
+    const auto outcome=dispatchLeft(binding,weapon,*args,projectileType);
+    ++leftShotCounts[static_cast<unsigned>(outcome)];
+    return accepted;
+}
 
 void weaponCreated(const ReplicaRequest* request,int,void* object){
     vise::NativeHandle handle{};
@@ -434,11 +581,17 @@ void deleteReplica(vise::NativeHandle handle){
 }
 
 void clearReplica(){
+    shotOwner=nullptr;
+    {
+        const std::scoped_lock lock(shotMutex);
+        shotBinding={};
+    }
     const auto old=replica;
     replica={};
     ++desired.generation;
     desired.ped={};
     desired.source={};
+    desired.guid={};
     desired.type=0;
     deleteReplica(old);
 }
@@ -454,22 +607,25 @@ void finishReplica(){
         completionPending=false;
     }
     const auto model=weaponModel(request.source);
+    vise::NativeHandle guid{};
     if(!object.valid() || request.generation!=desired.generation ||
        selectedWeapon(request.ped)!=request.type || weaponAt(request.ped,0)!=request.source ||
+       !weaponGuid(request.ped,0,guid) || guid!=request.guid ||
        object==request.source || weaponType(object)!=request.type || !model || weaponModel(object)!=model){
         deleteReplica(object);
         return;
     }
     replica=object;
+    bindShots(request,object);
     const auto bytes=reinterpret_cast<const uint8_t*>(&object);
     constexpr char hex[]="0123456789abcdef";
-    char payload[35]{};
-    payload[0]='"';
+    char handle[33]{};
     for(size_t i=0;i<sizeof object;++i){
-        payload[1+2*i]=hex[bytes[i]>>4];
-        payload[2+2*i]=hex[bytes[i]&15];
+        handle[2*i]=hex[bytes[i]>>4];
+        handle[2*i+1]=hex[bytes[i]&15];
     }
-    payload[33]='"';
+    char payload[sizeof(handle)+2];
+    std::snprintf(payload,sizeof payload,"\"%s\"",handle);
     host.emit_event("double_trouble:replica:ready",payload);
     host.log(VISE_LOG_INFO,"[DTreplica] temporary copy ready");
 }
@@ -491,19 +647,22 @@ void VISE_CALL replicaEvent(void*,vise_str_view_t,vise_str_view_t payload){
     const auto source=weaponAt(ped,0);
     const auto type=selectedWeapon(ped);
     if(!source.valid() || !type || weaponType(source)!=type)return;
-    if(desired.ped==ped && desired.source==source && desired.type==type && replica.valid()){
+    vise::NativeHandle guid{};
+    if(!weaponGuid(ped,0,guid))return;
+    const bool unchanged=desired.ped==ped && desired.source==source && desired.type==type && desired.guid==guid;
+    if(unchanged && replica.valid()){
         if(resolvePhysical(&replica))return;
         replica={};
     }
-    if(desired.ped!=ped || desired.source!=source || desired.type!=type){
+    if(!unchanged){
         clearReplica();
-        desired={ped,source,type,desired.generation};
+        desired={ped,source,guid,type,desired.generation};
     }
     const auto now=GetTickCount64();
     if(now<retryAfter)return;
     WeaponCreation params;
     params.ped=ped;
-    if(!weaponGuid(ped,0,params.guid))return;
+    params.guid=guid;
     call.reset();
     call.push_handle(ped);
     call.push_u32(1);
@@ -658,22 +817,20 @@ void* resolveState(vise::NativeHandle id,uint32_t& entityId){
     }__except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 
-Gait playerGait(vise::NativeHandle ped){
-    auto test=[&](uint64_t hash){
-        vise::NativeCall call;
-        call.push_handle(ped);
-        return host.invoke_native(hash,call)==VISE_OK && call.return_bool();
-    };
-    if(test(0xB68DFF497791C813ull) || // ENTITY::IS_ENTITY_IN_AIR
-       test(0xFF5F4068312543A6ull) || // PED::IS_PED_JUMPING
-       test(0x4A3021953243129Dull) || // PED::_IS_PED_AIMING
-       test(0x739BA6AEDB4EFF39ull) || // PED::IS_PED_RELOADING
-       test(0x32F80E5ECB9E97D7ull))   // PED::IS_PED_SHOOTING
-        return Gait::off;
-    const bool moving=test(0xD464F8E521B3E7B4ull) || // TASK::IS_PED_WALKING
-                      test(0xE890D75D3AD79003ull) || // TASK::IS_PED_RUNNING
-                      test(0xD3F03E97A81BA832ull);   // TASK::IS_PED_SPRINTING
-    return moving?Gait::stride:Gait::rest;
+void VISE_CALL barrelEvent(void*,vise_str_view_t,vise_str_view_t payload){
+    const V barrel=barrelFromMount({payload.data?payload.data:"",payload.len});
+    const std::lock_guard lock(poseMutex);
+    leftBarrel=barrel;
+    aimPose={};
+}
+
+bool playerAiming(vise::NativeHandle ped){
+    vise::NativeCall call;
+    call.push_handle(ped);
+    if(host.invoke_native(0x4A3021953243129Dull,call)==VISE_OK && call.return_bool())return true;
+    call.reset();
+    call.push_i32(0);
+    return host.invoke_native(0xB41E31626C906982ull,call)==VISE_OK && call.return_bool();
 }
 
 void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
@@ -700,7 +857,8 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         {
             const std::lock_guard lock(poseMutex);
             mapping=fresh;
-            armSwing={};
+            aimBlend={};
+            aimPose={};
             lastState=state;
             lastPed=id;
             target=state;
@@ -709,9 +867,10 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
         host.log(VISE_LOG_INFO,"[DTpose] shortarm right -> left, mapped 19 pairs");
     }else if(GetTickCount64()>=deadline.load()){
         const std::lock_guard lock(poseMutex);
-        armSwing={};
+        aimBlend={};
+        aimPose={};
     }
-    activeGait=playerGait(id);
+    activeAim=playerAiming(id);
     activePedId=entityId;
     deadline=GetTickCount64()+200;
 }
@@ -732,19 +891,38 @@ void VISE_CALL tick(void*,double dt){
     constexpr const char* names[]={"pose","fast","expression","clothBefore","clothAfter"};
     bool sampled=false;
     char line[256];
+    const auto aimed=aimSamples.exchange(0),released=aimReleaseSamples.exchange(0),clearance=aimClearanceSamples.exchange(0);
+    if(aimed || released || clearance){
+        std::snprintf(line,sizeof line,"[DTaim] aimed=%u releasing=%u wristClearance=%u",aimed,released,clearance);
+        host.log(VISE_LOG_INFO,line);
+    }
+    const auto fireCount=[](LeftShot outcome){return leftShotCounts[static_cast<unsigned>(outcome)].exchange(0);};
+    const auto projectiles=fireCount(LeftShot::projectile),accepted=fireCount(LeftShot::accepted),
+               requests=fireCount(LeftShot::request),sources=fireCount(LeftShot::source),replicas=fireCount(LeftShot::replica),
+               geometry=fireCount(LeftShot::geometry),magazine=fireCount(LeftShot::magazine),
+               refused=fireCount(LeftShot::refused),faults=fireCount(LeftShot::fault);
+    const auto extra=projectiles+accepted,missed=requests+sources+replicas+geometry+magazine+refused+faults;
+    const auto syncs=replicaClipSyncs.exchange(0),ready=replicaReady.exchange(0);
+    if(extra || missed){
+        std::snprintf(line,sizeof line,
+                      "[DTfire] confirmed=%u left=%u skipped=%u faults=%u projectile=%u refused=%u request=%u source=%u replica=%u geometry=%u magazine=%u clipSync=%u ready=%u rightClip=%d leftClip=%d leftState=%d animRight=%d animLeft=%d",
+                      extra+missed,extra,missed,faults,projectiles,refused,requests,sources,replicas,geometry,
+                      magazine,syncs,ready,lastStockClip.load(),lastReplicaClip.load(),lastReplicaAction.load(),
+                      stockAnimationController.load(),replicaAnimationController.load());
+        host.log(faults?VISE_LOG_WARN:VISE_LOG_INFO,line);
+    }
     for(unsigned i=0;i<std::size(stages);i++){
         auto& stage=stages[i];
         const auto count=stage.seen.exchange(0);
         const auto done=stage.applied.exchange(0);
         const auto invalid=stage.invalid.exchange(0);
         const auto rejected=stage.rejected.exchange(0);
-        const auto opposed=stage.opposed.exchange(0);
         const auto rotations=stage.rotations.exchange(0);
         const auto skipped=stage.skipped.exchange(0);
         if(!(count || done || invalid || rejected))continue;
         sampled=true;
-        std::snprintf(line,sizeof line,"[DTpasses] stage=%s seen=%u applied=%u opposed=%u rotations=%u skippedTracks=%u invalidFrame=%u rejected=%u",
-                      names[i],count,done,opposed,rotations,skipped,invalid,rejected);
+        std::snprintf(line,sizeof line,"[DTpasses] stage=%s seen=%u applied=%u rotations=%u skippedTracks=%u invalidFrame=%u rejected=%u",
+                      names[i],count,done,rotations,skipped,invalid,rejected);
         host.log(VISE_LOG_INFO,line);
     }
     const auto error=failure.load();
@@ -855,8 +1033,33 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     exportEntity=reinterpret_cast<ExportEntity*>(img.base_address+0x2a6520);
     deleteWeaponObject=reinterpret_cast<DeleteWeaponObject*>(img.base_address+0x1363ea0);
     makeWeapon=reinterpret_cast<MakeWeapon*>(img.base_address+0x4ab7600);
+    const uint8_t shotStart[]={0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xec,0x38,0x02,0,0};
+    const uint8_t weaponComponentStart[]={0x89,0xc8,0x25,0,0,0x3e,0,0x3d,0,0,0x08,0};
+    const uint8_t toLocalStart[]={0x56,0x48,0x83,0xec,0x50,0xc5,0xf8,0x29};
+    const uint8_t fromLocalStart[]={0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xec,0x48};
+    const uint8_t clipSetterStart[]={0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x28,
+                                     0xf6,0x81,0xcb,0x11,0,0,0x02};
+    const uint8_t actionStart[]={0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x28,0x44,0x89,0x81,0x0c,0x03,0,0};
+    const uint8_t clockLoad[]={0x44,0x8b,0x05,0xef,0x9f,0x69,0x08};
+    if(!std::memcmp(base+0x4eaa5c0,weaponComponentStart,sizeof weaponComponentStart) &&
+       !std::memcmp(base+0x5b8f700,toLocalStart,sizeof toLocalStart) &&
+       !std::memcmp(base+0x1b4f130,fromLocalStart,sizeof fromLocalStart) &&
+       !std::memcmp(base+0xdfa360,clipSetterStart,sizeof clipSetterStart) &&
+       !std::memcmp(base+0x52f46d0,actionStart,sizeof actionStart) &&
+       !std::memcmp(base+0x2524f4a,clockLoad,sizeof clockLoad)){
+        weaponComponent=reinterpret_cast<WeaponComponent*>(img.base_address+0x4eaa5c0);
+        toWeaponLocal=reinterpret_cast<TransformPoint*>(img.base_address+0x5b8f700);
+        fromWeaponLocal=reinterpret_cast<TransformPoint*>(img.base_address+0x1b4f130);
+        setWeaponClip=reinterpret_cast<SetWeaponClip*>(img.base_address+0xdfa360);
+        advanceWeaponAction=reinterpret_cast<AdvanceWeaponAction*>(img.base_address+0x52f46d0);
+        weaponClock=reinterpret_cast<const uint32_t*>(base+0xabbef40);
+        if(host.register_hook(0xe0a0a0,&dispatchShot,&dispatchShotOriginal,&shotHook,shotStart)==VISE_OK)
+            host.log(VISE_LOG_INFO,"[DTfire] native projectile dispatcher ready");
+    }
+    if(!shotHook.id)host.log(VISE_LOG_WARN,"[DTfire] native projectile dispatcher unavailable");
     if(auto st=host.subscribe_event("double_trouble:replica",&replicaEvent,nullptr,&replicaListener);st!=VISE_OK)return st;
     if(auto st=host.subscribe_event("double_trouble:pose",&event,nullptr,&listener);st!=VISE_OK)return st;
+    if(auto st=host.subscribe_event("double_trouble:aim:barrel",&barrelEvent,nullptr,&barrelListener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
     host.log(VISE_LOG_INFO,"[DTpose] live pose, fast pose, expression and cloth hooks ready, waiting for shortarm");
     return VISE_OK;

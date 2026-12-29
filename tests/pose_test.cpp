@@ -1,5 +1,6 @@
 #define NOMINMAX
-#include "../native/pose.hpp"
+#include "../native/aim.hpp"
+#include "../native/shot.hpp"
 #include "../native/wheel_footer.hpp"
 #include <cassert>
 #include <initializer_list>
@@ -7,89 +8,107 @@
 #include <iterator>
 using namespace dt;
 static Scratch s;
-static void swingTests(){
-    static Scratch rig{};
-    constexpr int chest=1,count=2+2*pairs;
-    Map map{};
-    Record records[count]{};
-    float frame[count*12]{};
-    for(int i=0;i<count;i++){
-        rig.slot[i]=i;
-        rig.bones[i]={{{0,0,0,1},{},{1,1,1,1}},i-1};
-        records[i]={uint16_t(i*12+4),uint16_t(i*12),uint16_t(i*12+8),{}};
-    }
-    rig.bones[chest].rest.p.z=.12f;
-    for(int j=0;j<pairs;j++){
-        const int right=j+2,left=right+pairs;
-        map.right[j]=right;
-        map.left[j]=left;
-        if(!j){
-            rig.bones[left].parent=chest;
-            rig.bones[right].rest.p.x=.10f;
-            rig.bones[left].rest.p.x=-.10f;
-        }else if(j==1){
-            rig.bones[right].rest.p.x=.08f;
-            rig.bones[left].rest.p.x=-.08f;
-        }else if(j==2 || j==3){
-            rig.bones[right].rest.p.z=rig.bones[left].rest.p.z=-.26f;
-        }
-    }
-    for(int i=0;i<count;i++)std::memcpy(frame+i*12,&rig.bones[i].rest,sizeof(Tr));
-    const int right=map.right[1],left=map.left[1];
-    auto put=[&](int bone,V q){std::memcpy(frame+records[bone].rot,&q,sizeof q);};
-    auto rotation=[&](int bone){return channel(frame,records[bone].rot,{});};
-    const auto pitch=[](V q){return 2*std::atan2(q.x,q.w);};
-    constexpr V elbowPose{0,.38f,0,.9249865f},grip{0,0,.16f,.9871170f};
-    put(map.right[2],elbowPose);
-    put(map.right[3],grip);
+static void shotTests(){
+    int player=1,other=2;
+    alignas(16) const V right{610,408,32,0},left{609.5f,408.2f,32.1f,0},destination{610,430,32,1};
+    ShotArgs shot{};
+    shot.owner=&player;
+    shot.muzzle=&right;
+    shot.destination=&destination;
+    assert(canCopyShot(shot,&player));
+    assert(!canCopyShot(shot,&other));
+    V leftDestination{};
+    assert(parallelLeftDestination(right,left,destination,{.35f,0,0,0},leftDestination));
+    assert(leftDestination.x==609.5f && leftDestination.w==destination.w);
+    const auto difference=sub(sub(leftDestination,left),sub(destination,right));
+    assert(dot(difference,difference)<1e-8f);
+    assert(!parallelLeftDestination(right,right,destination,{.35f,0,0,0},leftDestination));
+    assert(!parallelLeftDestination(right,left,right,{.35f,0,0,0},leftDestination));
+    assert(!parallelLeftDestination(right,left,destination,{3.f,0,0,0},leftDestination));
+    shot.flags=1u<<30;
+    assert(!canCopyShot(shot,&player));
+    shot.flags=0;
+    shot.existingProjectile=&other;
+    assert(!canCopyShot(shot,&player));
+    shot.existingProjectile=nullptr;
+    shot.destroyWeapon=1;
+    assert(!canCopyShot(shot,&player));
+    puts("Shot guards require a reusable shot and a valid second muzzle with a parallel trajectory");
+}
+static void aimTests(){
+    const V barrel=barrelFromMount("[0,0.8,0.6]");
+    assert(std::abs(barrel.y-.8f)<1e-6f && std::abs(barrel.z-.6f)<1e-6f);
+    assert(dot(barrelFromMount("[0,1,1]"),barrelFromMount("[0,1,1]"))==0);
+    assert(barrelFromMount("[0,1,0] trailing").y==0);
+    assert(barrelFromMount("[0,1]").y==0);
 
-    for(int fps:{30,60,144}){
-        ArmSwing swing;
-        float phase=0,lastLeft=0,lastRight=0;
-        float directionProduct=0,rightEnergy=0,leftEnergy=0;
-        for(int i=0;i<9*fps;i++){
-            const float t=float(i)/fps;
-            const bool moving=t>=.5f && t<8.f;
-            // Continuous motion with walk -> run -> walk frequency changes.
-            const float run=std::clamp(t-2.5f,0.f,1.f)*std::clamp(6.f-t,0.f,1.f);
-            const float amplitude=(.20f+run*.15f)*std::clamp((t-.5f)*5,0.f,1.f)
-                                  *std::clamp((8.f-t)*5,0.f,1.f);
-            const float rightPitch=.24f+amplitude*std::sin(phase);
-            if(moving)phase+=(7.5f+run*5)/fps;
-            const V rightPose{std::sin(rightPitch*.5f),0,0,std::cos(rightPitch*.5f)};
-            put(right,rightPose);
-            assert(!mirrorStagePose(rig,map,count,frame,records,count,std::size(frame)));
-            const Gait gait=moving?Gait::stride:Gait::rest;
-            const uint64_t now=1000+uint64_t(1000*i/fps);
-            const V leftElbow=rig.local[map.left[2]].q,leftGrip=rig.local[map.left[3]].q;
-            applyOppositeSwing(rig,map,swing,gait,now,true,records);
-            writeStagePose(rig,count,frame,records,count,std::size(frame));
-            const V nativeRight=rotation(right),mirroredElbow=rotation(map.left[2]),mirroredGrip=rotation(map.left[3]);
-            assert(!std::memcmp(&nativeRight,&rightPose,sizeof(V)));
-            assert(!std::memcmp(&leftElbow,&mirroredElbow,sizeof(V)));
-            assert(!std::memcmp(&leftGrip,&mirroredGrip,sizeof(V)));
-            const float leftPitch=pitch(rotation(left));
-            if(t>.85f && t<7.7f){
-                const float dr=rightPitch-lastRight,dl=leftPitch-lastLeft;
-                directionProduct+=dr*dl;
-                rightEnergy+=dr*dr;
-                leftEnergy+=dl*dl;
-                assert(std::abs(dl)*fps<8.f);
-            }
-            if(t>.8f && t<7.7f){
-                // Later jobs receive the same swing without advancing it.
-                assert(!mirrorStagePose(rig,map,count,frame,records,count,std::size(frame)));
-                applyOppositeSwing(rig,map,swing,gait,now,false,records);
-                assert(std::abs(pitch(rig.local[left].q)-leftPitch)<1e-5f);
-            }
-            lastLeft=leftPitch;
-            lastRight=rightPitch;
-        }
-        assert(directionProduct/std::sqrt(rightEnergy*leftEnergy)<-.93f);
-        assert(std::abs(lastLeft-lastRight)<1e-5f);
-        assert(!applyOppositeSwing(rig,map,swing,Gait::off,12000,false,records) && !swing.time);
+    AimBlend blend;
+    for(uint64_t time=1000;time<=1200;time+=10)blend.update(true,time);
+    assert(blend.weight()==1.f);
+    blend.update(false,1210);
+    const float afterRelease=blend.weight();
+    assert(afterRelease>.98f && afterRelease<1.f);
+    blend.update(false,1210);
+    assert(blend.weight()==afterRelease);
+    for(uint64_t time=1220;time<=1550;time+=10)blend.update(false,time);
+    assert(blend.weight()==0.f && blend.clearanceWeight(1550)==1.f);
+    assert(blend.clearanceWeight(1660)>0 && blend.clearanceWeight(1660)<1);
+    assert(blend.clearanceWeight(1720)==0);
+
+    static Scratch rig{};
+    Map map{};
+    constexpr int chest=0,left=2,right=6,hand=4;
+    const V normal{1,0,0,0};
+    for(int j=0;j<4;j++){
+        map.left[j]=j+1;
+        map.right[j]=j+5;
     }
-    puts("Walk and run use opposing live arm swing with stable transitions and an unchanged right arm and grip");
+    for(int i=0;i<=8;i++){
+        rig.bones[i].parent=i==5?chest:i-1;
+        rig.local[i]={{0,0,0,1},{},{1,1,1,1}};
+        rig.poseQ[i]=noRotation;
+        rig.restQ[i]=noRotation;
+    }
+    rig.local[left].p={-.18f,0,0,0};
+    rig.local[right].p={.18f,0,0,0};
+    rig.local[3].p={-.04f,.20f,0,0};
+    rig.local[hand].p={.01f,.23f,0,0};
+    rig.plane[left]=normal;
+    rig.restQ[hand]={0,1,0,0};
+    for(float yaw:{-.62f,.42f,.85f}){
+        V rightPose{.10f,0,std::sin(yaw*.5f),std::cos(yaw*.5f)};
+        assert(unit(rightPose));
+        rig.poseQ[8]=rightPose;
+        rig.local[left].q=noRotation;
+        const V source=turn(rightPose,reflect(barrel,{0,0,1,0}));
+        // The left hand bind frame has the opposite Z axis under reflection.
+        const V reflected=reflect(source,normal);
+        rig.poseQ[hand]=product(rig.poseQ[hand],{0,1,0,0});
+        // For this fixture the required bind map is S(normal)*S(local Z).
+        rig.poseQ[hand]=product(reflectRotation(rightPose,normal),rig.restQ[hand]);
+        assert(dot(turn(rig.poseQ[hand],barrel),reflected)>.9999f);
+        const V grip=rig.local[hand].q;
+        const auto aimed=solveLeftAim(rig,map,barrel,1.f,0.f);
+        assert(aimed.active() && !aimed.limited && rotateArm(rig,left,aimed.rotation));
+        assert(dot(turn(rig.local[left].q,reflected),source)>.9999f);
+        assert(!std::memcmp(&grip,&rig.local[hand].q,sizeof(V)));
+        assert(!std::memcmp(&rightPose,&rig.poseQ[8],sizeof(V)));
+        assert(!std::memcmp(&noRotation,&rig.local[right].q,sizeof(V)));
+    }
+
+    // The stock aim-out pose reaches across the body. The correction keeps
+    // the left wrist on its own side, with the same upper-arm and elbow locals.
+    rig.local[left].q=noRotation;
+    rig.poseQ[hand]=noRotation;
+    rig.local[3].p={.20f,.12f,0,0};
+    rig.local[hand].p={.18f,.16f,0,0};
+    const auto released=solveLeftAim(rig,map,{0,1,0,0},0.f,1.f);
+    assert(released.active() && released.limited && rotateArm(rig,left,released.rotation));
+    const V wrist=add(rig.local[left].p,turn(rig.local[left].q,add(rig.local[3].p,rig.local[hand].p)));
+    assert(std::abs(wrist.x+.025f)<.0001f);
+    rig.local[left].q=noRotation;
+    assert(!solveLeftAim(rig,map,barrel,0.f,0.f).active());
+    puts("Aim aligns both barrels, keeps the right arm intact and bounds the left wrist on release");
 }
 
 static void shoulderTests(){
@@ -250,7 +269,8 @@ int main(){
     assert(!footer.setCommand("4294967296"));
     puts("Native footer JSON command states OK");
     shoulderTests();
-    swingTests();
+    aimTests();
+    shotTests();
     constexpr int count=39;
     Map m{};
     Record r[count]{};

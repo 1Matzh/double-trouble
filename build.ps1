@@ -14,6 +14,11 @@ try {
     $test.Replace('-- SCRIPT --',(Get-Content $scriptFile -Raw)) | Set-Content .dev/vise_test.luau -Encoding utf8NoBOM
     & .dev/bin/luau.exe .dev/vise_test.luau
     if ($LASTEXITCODE) { throw 'VISE mock tests failed.' }
+    $test=Get-Content tests/measure_shortarm_grips_test.luau -Raw
+    $calibrator=Get-Content tools/measure_shortarm_grips.luau -Raw
+    $test.Replace('-- SCRIPT --',"do`n$calibrator`nend") | Set-Content .dev/measure_shortarm_grips_test.luau -Encoding utf8NoBOM
+    & .dev/bin/luau.exe .dev/measure_shortarm_grips_test.luau
+    if ($LASTEXITCODE) { throw 'Grip calibration mock tests failed.' }
     & ./native/build.cmd
     if ($LASTEXITCODE) { throw 'Pose tests or plugin build failed.' }
 
@@ -21,6 +26,7 @@ try {
         'scripts/double_trouble.luau' = $scriptFile
         'plugins/double_trouble_pose.asi' = 'dist/double_trouble_pose.asi'
         'README.md' = 'README.md'
+        'docs/ROADMAP.md' = 'docs/ROADMAP.md'
         'LICENSE' = 'LICENSE'
         'LICENSE-VISE.txt' = 'LICENSE-VISE.txt'
     }

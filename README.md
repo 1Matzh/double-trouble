@@ -4,17 +4,19 @@ An experimental story-mode mod for GTA VI 1.0.2.1 on Windows. It runs on VISE 1.
 
 ## Use
 
-1. Open the weapon wheel and highlight a normal shortarm.
+1. Open the weapon wheel and highlight a supported shortarm. This build supports 19 shortarm specs with measured grips.
 2. Hold **V** for about half a second in the main wheel.
 3. Close the wheel to draw the shortarm normally. Repeat these steps on the same weapon to turn the mode off.
 
-The second weapon is a temporary visual copy. The game still manages the original weapon, its ammo and the normal wheel selection. The left hand mirrors the current right-hand pose while free. Item interactions temporarily hide the copy. This version does not add independent left-hand firing or reloading.
+The second weapon is a temporary copy. The game still manages wheel selection, ammo and reloading for the original. An experimental projectile hook uses confirmed right-hand shots to fire from the left muzzle. The left hand mirrors the current right-hand pose while free. Item interactions temporarily hide the copy.
 
 On eligible shortarms in the main wheel, the game's prompt strip shows **Equip Dual Wield** or **Unequip Dual Wield** beside **Drop**, with the native hold button for **V**. The command changes as soon as the hold completes. Close the wheel on that weapon to apply the change.
 
 Each shortarm instance has its own Dual Wield setting during the session. Two weapons of the same model can have different settings. The settings reset when the mod unloads, the player dies or a loading transition clears the active character. The mod creates no inventory entries or save data. Saves made with an older armory-based build may already contain its items. Use a save from before that build when removing the legacy catalog, or keep a backup of that save and the old catalog. This version leaves those saves alone.
 
 Press **F3** for the skeleton, joint measurements and logging. The mod UI and logs are in English.
+
+See [the roadmap](docs/ROADMAP.md) for the current test work and planned fixes.
 
 ## Install
 
