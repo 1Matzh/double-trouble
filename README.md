@@ -1,6 +1,6 @@
 # Double Trouble
 
-Dual wield supported shortarms in GTA VI story mode. Equip Dual Wield directly from the weapon wheel on the weapon you already carry.
+Dual wield supported sidearms in GTA VI story mode. Equip Dual Wield directly from the weapon wheel on the weapon you already carry.
 
 ## Requirements
 
@@ -23,18 +23,18 @@ Dual wield supported shortarms in GTA VI story mode. Equip Dual Wield directly f
 
 ## Use
 
-1. Open the weapon wheel and highlight a supported shortarm. This release includes measured grips for 19 base shortarms and 45 stock unique configurations.
+1. Open the weapon wheel and highlight a supported sidearm. This release includes measured grips for 19 base sidearms and 45 stock unique configurations.
 2. Hold **V** on **Equip Dual Wield** beside **Drop**. The label switches when the hold completes.
-3. Close the wheel on that shortarm to draw it in both hands. Repeat on **Unequip Dual Wield** to turn the mode off.
+3. Close the wheel on that sidearm to draw it in both hands. Repeat on **Unequip Dual Wield** to turn the mode off.
 
 Each weapon instance has its own setting for the current session. The left hand mirrors the live right-arm pose while it is free. The second weapon fires from its own muzzle, while the game manages ammo and reloading through the original weapon. The copy disappears during interactions that need the left hand and returns when the hand is free.
 
 ## Roadmap
 
-- Extend weapon animation and effects support across shortarms.
+- Extend weapon animation and effects support across sidearms.
 - Reduce extra left-arm motion from stock animations and fix the remaining aiming deformation at extreme angles.
 - Finish the wheel's hold-indicator reset and add the game's confirmation sound.
-- Measure the two remaining shortarm specs and verify grips across base and unique variants.
+- Measure the two remaining sidearm specs and verify grips across base and unique variants.
 - Investigate the native one-handed stance for longarm support.
 
 See the [full roadmap](docs/ROADMAP.md) and [0.1.0 release notes](docs/releases/0.1.0.md) for details and known limitations.
