@@ -1071,9 +1071,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(auto st=host.check();st!=VISE_OK)return st;
     if(auto st=vise::fill_info(info,"double-trouble-pose","0.1.0","Double Trouble");st!=VISE_OK)return st;
     vise_target_image_info_v1 img{};
-    if(!host.has_hooks() || !host.has_events() || host.target_image(&img)!=VISE_OK ||
-       !img.base_address || img.image_size!=184995840 || img.coff_timestamp!=0x6AF783D4 ||
-       std::string_view(img.build.data,img.build.len)!="1.0.2.1")return VISE_ERR_NOT_SUPPORTED;
+    if(!host.has_hooks() || !host.has_events() || host.target_image(&img)!=VISE_OK)
+        return VISE_ERR_NOT_SUPPORTED;
+    constexpr uint64_t minimumImageSize=184995840;
+    // A runner may append PE sections. Check the build and the signatures at the original game RVAs.
+    if(!img.base_address || img.image_size<minimumImageSize ||
+       img.coff_timestamp!=0x6AF783D4 || std::string_view(img.build.data,img.build.len)!="1.0.2.1"){
+        char line[112];
+        std::snprintf(line,sizeof line,"[DTpose] unsupported target image: size=%llu timestamp=%08X",
+                      static_cast<unsigned long long>(img.image_size),static_cast<unsigned>(img.coff_timestamp));
+        host.log(VISE_LOG_WARN,line);
+        return VISE_ERR_NOT_SUPPORTED;
+    }
     auto base=reinterpret_cast<const uint8_t*>(img.base_address);
     const uint8_t resolverStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x86,0x8f,0x1c,0xfb};
     const uint8_t skeletonStart[]={0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce,0xe8,0x43,0,0,0};
