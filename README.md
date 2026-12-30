@@ -5,7 +5,7 @@ Dual wield supported sidearms in GTA VI story mode. Equip Dual Wield directly fr
 ## Requirements
 
 - GTA VI story mode, game build **1.0.2.1** on Windows x64. Tested with the Vodka runner.
-- [VISE 1.1.0 for Windows](https://github.com/letilav0/VISE/releases/tag/v1.1.0) with the Luau plugin enabled.
+- [VISE 1.1.0 or later for Windows](https://github.com/letilav0/VISE/releases) with the Luau plugin enabled.
 
 ## Install
 
