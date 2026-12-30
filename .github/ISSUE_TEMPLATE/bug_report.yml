@@ -1,0 +1,31 @@
+name: Bug report
+description: Report something that does not work as expected.
+labels: [bug, needs triage]
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe what you saw and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the sidearm and variant, wheel slot, and whether the issue repeats when relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: List the Double Trouble version, game build, VISE version, runner and renderer. Mention any other mods that may affect the behavior.
+      placeholder: Double Trouble 0.1.0, game 1.0.2.1, VISE 1.1.0, Vodka Native
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs, screenshots or video
+      description: Attach relevant lines from vise.log or a short clip if available. Remove personal details from logs.

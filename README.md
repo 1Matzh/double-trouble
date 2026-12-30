@@ -56,7 +56,7 @@ The build checks the Luau calls against the runner's native profile, runs the wh
 
 ## Contributing
 
-Report bugs in GitHub Issues with the mod version, game build, weapon or variant, and steps to reproduce. You may fork the repository and submit pull requests under the contribution terms in [LICENSE](LICENSE).
+Use the [issue forms](https://github.com/1Matzh/double-trouble/issues/new/choose) to report a bug or suggest an improvement. See the [contribution guide](https://github.com/1Matzh/double-trouble/blob/main/CONTRIBUTING.md) for how to submit and test a pull request.
 
 ## License
 
