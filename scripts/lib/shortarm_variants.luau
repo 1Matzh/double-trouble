@@ -4,8 +4,6 @@
 -- See LICENSE in the repository or the release package for the full terms.
 
 -- Stock 1.0.2.1 unique configurations and compatible component slots.
--- Measured grips use meters and ZXY Euler angles in radians relative to SKEL_L_Hand.
--- The grip test checks which base specs the game classifies as shortarms.
 return {
     [0x241C85A2]={
         slots={
@@ -20,27 +18,27 @@ return {
             {0x12706346, 0x401EBFBE},
         },
         variants={
-            {id=0x38065D83, grip={0.1174,0.0503,0.0345,-1.2320,-2.5492,-2.5596}, mods={
+            {id=0x38065D83, mods={
                 0xF03F917D, 0x06CACFFE, 0x12706346, 0xCD059395, 0x3D6BDF66, 0x4A642CF0, 0xADCAFAFA,
                 0x9B4BD939, 0xC892777A,
             }},
-            {id=0x555E2464, grip={0.1173,0.0508,0.0347,-1.2281,-2.5608,-2.5645}, mods={
+            {id=0x555E2464, mods={
                 0x9B4BD939, 0xF03F917D, 0x06CACFFE, 0x12706346, 0xCD059395, 0x3D6BDF66, 0xC892777A,
                 0x1878BE48, 0x813A00C0,
             }},
-            {id=0x71500633, grip={0.1174,0.0507,0.0344,-1.2278,-2.5612,-2.5648}, mods={
+            {id=0x71500633, mods={
                 0x9B4BD939, 0xF03F917D, 0x06CACFFE, 0x136B939B, 0x12706346, 0x1878BE48, 0xCD059395,
                 0x048E8369,
             }},
-            {id=0x71CE2F14, grip={0.1173,0.0509,0.0345,-1.2271,-2.5655,-2.5668}, mods={
+            {id=0x71CE2F14, mods={
                 0xF03F917D, 0x06CACFFE, 0x12706346, 0xCD059395, 0x3D6BDF66, 0xE699DA8B, 0x9B4BD939,
                 0xB0EC301E, 0x8A5871F3, 0xEC6A13AD,
             }},
-            {id=0x7334A196, grip={0.1173,0.0512,0.0342,-1.2261,-2.5691,-2.5680}, mods={
+            {id=0x7334A196, mods={
                 0xF03F917D, 0x06CACFFE, 0x12706346, 0xCD059395, 0x8DF9C969, 0x3D6BDF66, 0xDA0E37F8,
                 0x1878BE48,
             }},
-            {id=0x9B775A81, grip={0.1173,0.0509,0.0342,-1.2277,-2.5622,-2.5653}, mods={
+            {id=0x9B775A81, mods={
                 0x9B4BD939, 0xF03F917D, 0x06CACFFE, 0x136B939B, 0x12706346, 0x1878BE48, 0xCD059395,
                 0x01C17DCF,
             }},
@@ -59,15 +57,15 @@ return {
             {0x03BEC53F, 0x896CEA4D},
         },
         variants={
-            {id=0x51D3A2E9, grip={0.1532,0.0504,0.0463,-1.1167,-2.4237,-2.4213}, mods={
+            {id=0x51D3A2E9, mods={
                 0x138EECE5, 0x53AEE98B, 0x2C987931, 0x29967947, 0xFDD6DB0F, 0x896CEA4D, 0x38326DF1,
                 0x9FADA6FD, 0x2A0726BC, 0x926A6E30, 0xD7F54100,
             }},
-            {id=0x64572C77, grip={0.1532,0.0502,0.0461,-1.1167,-2.4235,-2.4212}, mods={
+            {id=0x64572C77, mods={
                 0x138EECE5, 0x53AEE98B, 0x29967947, 0x38326DF1, 0xFDD6DB0F, 0x51D00B43, 0x03BEC53F,
                 0x2C987931, 0x32EF59A2,
             }},
-            {id=0x9D09B5D0, grip={0.1533,0.0501,0.0459,-1.1167,-2.4233,-2.4211}, mods={
+            {id=0x9D09B5D0, mods={
                 0x138EECE5, 0x53AEE98B, 0x2C987931, 0x29967947, 0xFDD6DB0F, 0x896CEA4D, 0x38326DF1,
                 0x9FADA6FD, 0x68959A87, 0x9E79D775,
             }},
@@ -87,15 +85,15 @@ return {
             {0x629F205A, 0xD9E83DC4},
         },
         variants={
-            {id=0x026F10C5, grip={0.0963,0.0229,0.0357,-1.2738,-2.1580,-2.2517}, mods={
+            {id=0x026F10C5, mods={
                 0x505E4B62, 0x3C7FCAB1, 0x629F205A, 0x8E5FDF83, 0x03B35814, 0x798CF3EB, 0xEE48726A,
                 0xA9E4615A,
             }},
-            {id=0x599A84FE, grip={0.1008,0.0222,0.0384,-1.1166,-2.4235,-2.4213}, mods={
+            {id=0x599A84FE, mods={
                 0x3C7FCAB1, 0xD9E83DC4, 0x03B35814, 0xEE48726A, 0x5987EB56, 0x798CF3EB, 0x245634F2,
                 0xEEC89F67,
             }},
-            {id=0xF823D5F4, grip={0.1007,0.0225,0.0390,-1.1166,-2.4235,-2.4212}, mods={ -- ES9 Quarter Mile
+            {id=0xF823D5F4, mods={ -- ES9 Quarter Mile
                 0xD9E83DC4, 0x5987EB56, 0x505E4B62, 0x6C02DA1F, 0x798CF3EB, 0xEE48726A, 0x2AE4A682,
                 0x3C7FCAB1, 0x42B2465F,
             }},
@@ -111,11 +109,11 @@ return {
             {0x05FBDEFF, 0x0F8913C2, 0x33780F52, 0x85E75ED4, 0xBAB3BC99, 0xC231D23C, 0xC876581E, 0xD109EFEC, 0xD7287582, 0xD915F0C2, 0xEEE71C64},
         },
         variants={
-            {id=0x0BFAB262, grip={0.0992,0.0349,0.0388,-1.2526,-2.6299,-2.6461}, mods={
+            {id=0x0BFAB262, mods={
                 0x94D17B46, 0x442D530E, 0xF8463D1C, 0x545A541E, 0xB37607A3, 0xC231D23C, 0xC63E209B,
                 0x75A216EE, 0xC7F245C4,
             }},
-            {id=0x21C5830F, grip={0.0995,0.0355,0.0385,-1.2455,-2.6509,-2.6545}, mods={
+            {id=0x21C5830F, mods={
                 0x442D530E, 0xF8463D1C, 0x545A541E, 0xB37607A3, 0x94D17B46, 0x297672F9, 0x0F8913C2,
                 0x998F165B, 0xACC192B1, 0xA67FB861,
             }},
@@ -130,7 +128,7 @@ return {
             {0x3817BC35, 0x64A178F1},
         },
         variants={
-            {id=0x3761EB13, grip={0.1187,0.0489,0.0360,-1.2737,-2.1587,-2.2522}, mods={
+            {id=0x3761EB13, mods={
                 0x2AEE21D2, 0x6FF713CD, 0xC83C63F5, 0x3817BC35, 0xE32C96E1, 0x359D99A9,
             }},
         },
@@ -171,7 +169,7 @@ return {
             {0x3BFF743D, 0xDAB26DD0},
         },
         variants={
-            {id=0x64C5A615, grip={0.1329,0.0221,0.0495,-1.1166,-2.4232,-2.4213}, mods={
+            {id=0x64C5A615, mods={
                 0xEF4D4D55, 0x55E4EE0B, 0x1E2CD4CE, 0x8A9E6FF7, 0xE8E1F0DF, 0x51E8FD87, 0x82896332,
                 0x07D4FEF1, 0xDAB26DD0,
             }},
@@ -221,39 +219,39 @@ return {
             {0xA500EB8E, 0xE5C06049},
         },
         variants={
-            {id=0x0094BE96, grip={0.1440,0.0202,0.0531,-1.1166,-2.4234,-2.4214}, mods={
+            {id=0x0094BE96, mods={
                 0x5BEE4058, 0x08AC41C7, 0x49EEA88B, 0xD2E336FE, 0x2F54897F, 0xE5C06049, 0x8CFF983E,
                 0x061AA481,
             }},
-            {id=0x017F9FED, grip={0.1438,0.0206,0.0537,-1.1166,-2.4232,-2.4213}, mods={
+            {id=0x017F9FED, mods={
                 0x5BEE4058, 0x49EEA88B, 0x08AC41C7, 0x9B92B564, 0xA500EB8E, 0xC08D9253, 0xF1EEF8F5,
                 0xA69798CB,
             }},
-            {id=0x5A297B68, grip={0.1438,0.0203,0.0537,-1.1166,-2.4234,-2.4214}, mods={
+            {id=0x5A297B68, mods={
                 0x5BEE4058, 0x49EEA88B, 0x08AC41C7, 0x9B92B564, 0xA500EB8E, 0xC08D9253, 0xF1EEF8F5,
                 0x5DDA83F0,
             }},
-            {id=0x70C4D65D, grip={0.1438,0.0206,0.0536,-1.1167,-2.4233,-2.4211}, mods={
+            {id=0x70C4D65D, mods={
                 0x9BA8CBFE, 0x08AC41C7, 0x8CFF983E, 0x2F54897F, 0xD2E336FE, 0x4EB1A5DF, 0x88A07490,
                 0xE5C06049, 0x895DF602,
             }},
-            {id=0x95587C52, grip={0.1438,0.0206,0.0537,-1.1167,-2.4231,-2.4209}, mods={
+            {id=0x95587C52, mods={
                 0x08AC41C7, 0x5BEE4058, 0x49EEA88B, 0xC08D9253, 0xF1EEF8F5, 0x9B92B564, 0xA500EB8E,
                 0xF6A3DB44,
             }},
-            {id=0x95CE7B6C, grip={0.1437,0.0205,0.0540,-1.1166,-2.4233,-2.4215}, mods={
+            {id=0x95CE7B6C, mods={
                 0x5BEE4058, 0x49EEA88B, 0x08AC41C7, 0x8CFF983E, 0xA500EB8E, 0xC08D9253, 0xF1EEF8F5,
                 0x637628B1,
             }},
-            {id=0xA8151FF9, grip={0.1438,0.0205,0.0539,-1.1166,-2.4235,-2.4212}, mods={
+            {id=0xA8151FF9, mods={
                 0x5BEE4058, 0x49EEA88B, 0x08AC41C7, 0x9B92B564, 0xA500EB8E, 0xC08D9253, 0xF1EEF8F5,
                 0x71CF4563,
             }},
-            {id=0xDA248785, grip={0.1438,0.0205,0.0537,-1.1167,-2.4231,-2.4212}, mods={
+            {id=0xDA248785, mods={
                 0x08AC41C7, 0x49EEA88B, 0xE5C06049, 0xC08D9253, 0x5BEE4058, 0x2F54897F, 0x2A918E90,
                 0x9B92B564,
             }},
-            {id=0xE60B1C1F, grip={0.1438,0.0207,0.0538,-1.1166,-2.4233,-2.4213}, mods={
+            {id=0xE60B1C1F, mods={
                 0x5BEE4058, 0x49EEA88B, 0x08AC41C7, 0x9B92B564, 0xA500EB8E, 0xC08D9253, 0xF1EEF8F5,
                 0x91C2CCB8,
             }},
@@ -269,11 +267,11 @@ return {
             {0x6F9BD0BC, 0x7BD095F6},
         },
         variants={
-            {id=0x1FFF4D15, grip={0.1280,0.0562,0.0365,-1.2737,-2.1583,-2.2518}, mods={
+            {id=0x1FFF4D15, mods={
                 0x3D1F543F, 0x41BE9AC7, 0x75959292, 0x3E5DE90C, 0x6F9BD0BC, 0x74EE30E6, 0x6761281D,
                 0x0046D95B,
             }},
-            {id=0x56D31B70, grip={0.1279,0.0564,0.0368,-1.2737,-2.1588,-2.2522}, mods={
+            {id=0x56D31B70, mods={
                 0x3D1F543F, 0xFBB67209, 0x75959292, 0x6F9BD0BC, 0x6761281D, 0xA440DF9C,
             }},
         },
@@ -288,15 +286,15 @@ return {
             {0x409C5E6D, 0xB06B0820},
         },
         variants={
-            {id=0x4C727943, grip={0.1160,0.0588,0.0321,-1.2212,-2.7549,-2.7273}, mods={
+            {id=0x4C727943, mods={
                 0x337A2262, 0xB3D32870, 0x4B1E4104, 0xE95F8EBE, 0x5D73B76B, 0xC81450E7, 0xD2F842E1,
                 0x803D21A7,
             }},
-            {id=0xF7D3F9B2, grip={0.1158,0.0589,0.0321,-1.2219,-2.7538,-2.7257}, mods={
+            {id=0xF7D3F9B2, mods={
                 0xF88A2D13, 0x337A2262, 0xB3D32870, 0x4B1E4104, 0xD2F842E1, 0x5D73B76B, 0xB06B0820,
                 0xC81450E7, 0xE4FC47B9,
             }},
-            {id=0xFFB3151D, grip={0.1170,0.0588,0.0317,-1.1585,-2.7257,-2.7046}, mods={
+            {id=0xFFB3151D, mods={
                 0x337A2262, 0xB3D32870, 0x4B1E4104, 0x5D73B76B, 0xF88A2D13, 0xB06B0820, 0x4220EC54,
                 0x49162828,
             }},
@@ -345,11 +343,11 @@ return {
             {0x4B27E3B3, 0x5C76B3AD},
         },
         variants={
-            {id=0x20F85842, grip={0.1074,0.0282,0.0408,-1.1166,-2.4234,-2.4216}, mods={
+            {id=0x20F85842, mods={
                 0xAEFA0506, 0x9C0B07AD, 0x54B980CF, 0x4B27E3B3, 0xBA33C783, 0x1F865C42, 0x2A496CE7,
                 0xDEF4729C,
             }},
-            {id=0xFA45F3CF, grip={0.1074,0.0280,0.0408,-1.1167,-2.4235,-2.4214}, mods={
+            {id=0xFA45F3CF, mods={
                 0xAEFA0506, 0x9C0B07AD, 0xBA33C783, 0x1F865C42, 0xD87983C7, 0xD1E4AFC3, 0x2CAB0800,
                 0x4A8B0948, 0x5C76B3AD, 0xC18F7831, 0x2A97D204,
             }},
@@ -369,23 +367,23 @@ return {
             {0x2D2BE48E, 0x8D410361},
         },
         variants={
-            {id=0x3A6BBCFC, grip={0.1337,0.0477,0.0406,-1.1167,-2.4232,-2.4210}, mods={
+            {id=0x3A6BBCFC, mods={
                 0xA73204B2, 0x36D1DBA0, 0xFA32DEC2, 0x007CC8A4, 0x2D2BE48E, 0x6A89A4D9, 0x9DD9D172,
                 0x014180B5,
             }},
-            {id=0x4B76ED28, grip={0.1338,0.0476,0.0402,-1.1166,-2.4233,-2.4215}, mods={
+            {id=0x4B76ED28, mods={
                 0xA73204B2, 0x36D1DBA0, 0xFA32DEC2, 0x007CC8A4, 0x6A89A4D9, 0x42259A07, 0x37290385,
                 0x985CEE32, 0x8D410361,
             }},
-            {id=0xB1AC303B, grip={0.1338,0.0476,0.0403,-1.1166,-2.4234,-2.4212}, mods={
+            {id=0xB1AC303B, mods={
                 0xA73204B2, 0x36D1DBA0, 0xFA32DEC2, 0x007CC8A4, 0x2367DC88, 0x8D410361, 0x6A89A4D9,
                 0x0133DA75, 0x510E465F,
             }},
-            {id=0xE467D276, grip={0.1337,0.0477,0.0404,-1.1166,-2.4233,-2.4213}, mods={
+            {id=0xE467D276, mods={
                 0xA73204B2, 0x36D1DBA0, 0xFA32DEC2, 0x007CC8A4, 0x2D2BE48E, 0x6A89A4D9, 0xB652EDC8,
                 0x42259A07, 0xF5DEC613,
             }},
-            {id=0xF71DD6DE, grip={0.1337,0.0477,0.0407,-1.1167,-2.4233,-2.4214}, mods={
+            {id=0xF71DD6DE, mods={
                 0x36D1DBA0, 0xA73204B2, 0x6A89A4D9, 0xFA32DEC2, 0x8BBDAD3A, 0x2D2BE48E, 0x007CC8A4,
                 0xB071D760,
             }},
@@ -400,10 +398,10 @@ return {
             {0x464AC00A, 0x5DB7DDD0},
         },
         variants={
-            {id=0x4B9FC780, grip={0.1248,0.0476,0.0376,-1.2738,-2.1586,-2.2516}, mods={
+            {id=0x4B9FC780, mods={
                 0x7888DD44, 0x464AC00A, 0x294483DD, 0x87BE46D8, 0x4EFA14F8, 0x4F5A794B,
             }},
-            {id=0xCFE4614A, grip={0.1247,0.0476,0.0377,-1.2737,-2.1585,-2.2518}, mods={
+            {id=0xCFE4614A, mods={
                 0x7888DD44, 0x25D19ECB, 0x5DB7DDD0, 0xEA4D9BEE, 0x294483DD, 0x87BE46D8, 0xBFF60359,
             }},
         },
@@ -419,19 +417,19 @@ return {
             {0x5D8CBB9C, 0x98063D05},
         },
         variants={
-            {id=0x24708D4A, grip={0.1330,0.0653,0.0364,-1.2737,-2.1584,-2.2517}, mods={
+            {id=0x24708D4A, mods={
                 0x6488CCEA, 0x98063D05, 0x7345A6A8, 0xDBEF5706, 0xC5B928C8, 0x33369E6D,
             }},
-            {id=0xB45B016E, grip={0.1331,0.0654,0.0361,-1.2738,-2.1582,-2.2514}, mods={
+            {id=0xB45B016E, mods={
                 0x6488CCEA, 0x3B07612A, 0x98063D05, 0xDBEF5706, 0x7345A6A8, 0xEA33B33B,
             }},
-            {id=0xD6587A06, grip={0.1331,0.0654,0.0360,-1.2736,-2.1589,-2.2520}, mods={
+            {id=0xD6587A06, mods={
                 0x6488CCEA, 0x3B07612A, 0x98063D05, 0x7345A6A8, 0xDBEF5706, 0x0C921DF5,
             }},
-            {id=0xDD6A1FB3, grip={0.1332,0.0655,0.0359,-1.2737,-2.1588,-2.2521}, mods={
+            {id=0xDD6A1FB3, mods={
                 0x6488CCEA, 0x7345A6A8, 0x5D8CBB9C, 0x53F4B29C, 0xA2B46489, 0x56A5AB09,
             }},
-            {id=0xE7A27CDF, grip={0.1330,0.0655,0.0364,-1.2737,-2.1584,-2.2518}, mods={
+            {id=0xE7A27CDF, mods={
                 0x6488CCEA, 0x7345A6A8, 0x53F4B29C, 0xA2B46489, 0x98063D05, 0x12D2EDE0, 0x1908E3F8,
             }},
         },
@@ -448,7 +446,7 @@ return {
             {0x629F205A, 0xD9E83DC4},
         },
         variants={
-            {id=0xAB657CD9, grip={0.1006,0.0226,0.0392,-1.1167,-2.4231,-2.4212}, mods={
+            {id=0xAB657CD9, mods={
                 0xB9B8643E, 0x505E4B62, 0x2AE4A682, 0xEE48726A, 0x629F205A, 0x67D95084, 0x8E5FDF83,
                 0xAA86174A, 0x5F5BC59F, 0x515941C2,
             }},

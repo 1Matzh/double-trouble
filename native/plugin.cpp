@@ -13,6 +13,7 @@
 #include <iterator>
 #include <mutex>
 #include "aim.hpp"
+#include "grip.hpp"
 #include "shot.hpp"
 #include "wheel_footer.hpp"
 
@@ -37,6 +38,7 @@ using DeleteWeaponObject = void(void*,bool);
 using UiFieldChanged = void(void*);
 using DispatchShot = uint8_t(void*,const ShotArgs*,void**,uint32_t);
 using WeaponComponent = const void*(uint32_t);
+using ReadChildAnchor = bool(GripFrame*,const void*,bool);
 using TransformPoint = void(V*,const vise::NativeHandle*,const V*);
 using SetWeaponClip = void(void*,int,int);
 using AdvanceWeaponAction = void(void*,const void*,uint32_t);
@@ -71,6 +73,8 @@ HudScreenVisible* hudScreenVisible;
 UiFieldChanged* uiFieldChangedOriginal;
 DispatchShot* dispatchShotOriginal;
 WeaponComponent* weaponComponent;
+WeaponComponent* physicalAttachment;
+ReadChildAnchor* readChildAnchor;
 TransformPoint *toWeaponLocal,*fromWeaponLocal;
 SetWeaponClip* setWeaponClip;
 AdvanceWeaponAction* advanceWeaponAction;
@@ -479,6 +483,54 @@ struct ReplicaRequest {
     uint32_t type{},generation{};
 };
 
+bool bonePoint(vise::NativeHandle ped,uint32_t bone,vise::Vec3 offset,V& point){
+    vise::NativeCall call;
+    call.push_handle(ped);
+    call.push_u32(bone);
+    call.push_vec3(offset);
+    if(host.invoke_native(0xBF1794B1E83F8039ull,call)!=VISE_OK || call.ctx.return_count<2)return false;
+    const auto result=call.return_vec3();
+    point={result.x,result.y,result.z,0};
+    return true;
+}
+
+bool boneGripFrame(vise::NativeHandle ped,uint32_t bone,GripFrame& frame){
+    if(!bonePoint(ped,bone,{},frame.origin))return false;
+    constexpr vise::Vec3 axes[]={{1,0,0},{0,1,0},{0,0,1}};
+    for(int i=0;i<3;i++){
+        V point{};
+        if(!bonePoint(ped,bone,axes[i],point))return false;
+        frame.axis[i]=sub(point,frame.origin);
+    }
+    return true;
+}
+
+bool stockGripMount(const ReplicaRequest& request,GripMount& mount){
+    if(!physicalAttachment || !readChildAnchor)return false;
+    __try {
+        auto ped=request.ped,weapon=request.source;
+        const auto parent=resolve(&ped);
+        const auto source=resolvePhysical(&weapon);
+        if(!parent || !source)return false;
+        const auto record=physicalAttachment(read<uint32_t>(source,0x9c));
+        if(!record || read<const void*>(record,0x10)!=parent)return false;
+        const int parentBone=read<int16_t>(record,0x148);
+        const int childBone=read<int16_t>(record,0x14a);
+        if(parentBone<0 || childBone<0 || parentBone!=indexOf(ped,"wh_r_hand"))return false;
+
+        // The observed stock sidearm linkage aligns the two bones directly.
+        // An extra parent offset needs a different composition.
+        const auto offset=read<V>(record,0x50), rotation=read<V>(record,0x60);
+        if(!(dot(offset,offset)<1e-8f && dot(rotation,rotation)<1e-8f &&
+             std::abs(std::abs(rotation.w)-1.f)<1e-4f))return false;
+
+        GripFrame wrist{},socket{},child{};
+        return readChildAnchor(&child,source,false) &&
+               boneGripFrame(ped,tag("skel_r_hand"),wrist) &&
+               boneGripFrame(ped,tag("wh_r_hand"),socket) && mirroredGripMount(wrist,socket,child,mount);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
 struct alignas(16) WeaponCreation {
     vise::NativeHandle ped;
     uint64_t directWeapon{},variant{};
@@ -513,6 +565,7 @@ std::mutex replicaMutex;
 ReplicaRequest desired,completed;
 vise::NativeHandle replica,completedObject;
 bool streaming{},completionPending{};
+GripCapture gripCapture;
 ULONGLONG retryAfter{};
 
 struct ShotBinding {
@@ -702,6 +755,7 @@ void clearReplica(){
     }
     const auto old=replica;
     replica={};
+    gripCapture={};
     ++desired.generation;
     desired.ped={};
     desired.source={};
@@ -710,7 +764,53 @@ void clearReplica(){
     deleteReplica(old);
 }
 
-void finishReplica(){
+void encodeHandle(vise::NativeHandle handle,char (&out)[33]){
+    const auto bytes=reinterpret_cast<const uint8_t*>(&handle);
+    constexpr char hex[]="0123456789abcdef";
+    for(size_t i=0;i<sizeof handle;++i){
+        out[2*i]=hex[bytes[i]>>4];
+        out[2*i+1]=hex[bytes[i]&15];
+    }
+    out[32]='\0';
+}
+
+void publishReplica(const ReplicaRequest& request,vise::NativeHandle object,const GripMount& mount){
+    bindShots(request,object);
+    char instance[33],handle[33],payload[192];
+    encodeHandle(request.guid,instance);
+    encodeHandle(object,handle);
+    const auto p=mount.position,r=mount.euler;
+    std::snprintf(payload,sizeof payload,"[\"%s\",\"%s\",%.6f,%.6f,%.6f,%.6f,%.6f,%.6f]",
+                  instance,handle,p.x,p.y,p.z,r.x,r.y,r.z);
+    host.emit_event("double_trouble:replica:ready",payload);
+    host.log(VISE_LOG_INFO,"[DTreplica] temporary copy ready");
+}
+
+void rejectMount(){
+    char instance[33],payload[40];
+    encodeHandle(desired.guid,instance);
+    clearReplica();
+    std::snprintf(payload,sizeof payload,"[\"%s\"]",instance);
+    host.emit_event("double_trouble:replica:ready",payload);
+}
+
+bool matchesStockDraw(const ReplicaRequest& request){
+    vise::NativeHandle guid{};
+    return selectedWeapon(request.ped)==request.type && weaponAt(request.ped,0)==request.source &&
+           weaponGuid(request.ped,0,guid) && guid==request.guid;
+}
+
+void logGripCapture(const char* result,uint64_t now){
+    vise::NativeCall character;
+    character.push_i32(0);
+    const auto protagonist=host.invoke_native(0x6BB683FC651CCE47ull,character)==VISE_OK?character.return_u32():0;
+    char line[160];
+    std::snprintf(line,sizeof line,"[DTgrip] capture weapon=%08X result=%s elapsedMs=%llu samples=%u character=%08X",
+                  desired.type,result,static_cast<unsigned long long>(now-gripCapture.started),gripCapture.samples,protagonist);
+    host.log(VISE_LOG_INFO,line);
+}
+
+void finishReplica(uint64_t now){
     ReplicaRequest request;
     vise::NativeHandle object;
     {
@@ -720,28 +820,40 @@ void finishReplica(){
         object=completedObject;
         completionPending=false;
     }
-    const auto model=weaponModel(request.source);
-    vise::NativeHandle guid{};
-    if(!object.valid() || request.generation!=desired.generation ||
-       selectedWeapon(request.ped)!=request.type || weaponAt(request.ped,0)!=request.source ||
-       !weaponGuid(request.ped,0,guid) || guid!=request.guid ||
-       object==request.source || weaponType(object)!=request.type || !model || weaponModel(object)!=model){
+    if(!object.valid() || request.generation!=desired.generation || !matchesStockDraw(request) ||
+       object==request.source || weaponType(object)!=request.type){
         deleteReplica(object);
         return;
     }
+    const auto model=weaponModel(request.source);
+    if(!model || weaponModel(object)!=model){deleteReplica(object);return;}
     replica=object;
-    bindShots(request,object);
-    const auto bytes=reinterpret_cast<const uint8_t*>(&object);
-    constexpr char hex[]="0123456789abcdef";
-    char handle[33]{};
-    for(size_t i=0;i<sizeof object;++i){
-        handle[2*i]=hex[bytes[i]>>4];
-        handle[2*i+1]=hex[bytes[i]&15];
+    gripCapture.start(now);
+}
+
+void finishGripCapture(uint64_t now,bool wheelOpen){
+    if(!gripCapture.active)return;
+    if(wheelOpen){gripCapture.pause();return;}
+    if(!gripCapture.due(now))return;
+    if(!replica.valid() || !resolvePhysical(&replica) || !matchesStockDraw(desired)){
+        clearReplica();
+        return;
     }
-    char payload[sizeof(handle)+2];
-    std::snprintf(payload,sizeof payload,"\"%s\"",handle);
-    host.emit_event("double_trouble:replica:ready",payload);
-    host.log(VISE_LOG_INFO,"[DTreplica] temporary copy ready");
+
+    GripMount mount{};
+    vise::NativeCall ready;
+    ready.push_handle(desired.ped);
+    const bool canSample=host.invoke_native(0x0D0D98B647F35D6Bull,ready)==VISE_OK && ready.return_bool();
+    if(!gripCapture.observe(now,canSample && stockGripMount(desired,mount)?&mount:nullptr)){
+        if(now-gripCapture.started>=GripCapture::retryAfter && !gripCapture.waitingLogged){
+            logGripCapture("waiting",now);
+            gripCapture.waitingLogged=true;
+        }
+        return;
+    }
+    logGripCapture("settled",now);
+    gripCapture={};
+    publishReplica(desired,replica,mount);
 }
 
 void VISE_CALL replicaEvent(void*,vise_str_view_t,vise_str_view_t payload){
@@ -768,10 +880,16 @@ void VISE_CALL replicaEvent(void*,vise_str_view_t,vise_str_view_t payload){
     if(unchanged && replica.valid()){
         if(resolvePhysical(&replica))return;
         replica={};
+        gripCapture={};
     }
     if(!unchanged){
         clearReplica();
         desired={ped,source,guid,type,desired.generation};
+    }
+    if(!physicalAttachment || !readChildAnchor){
+        host.log(VISE_LOG_WARN,"[DTgrip] native mount unavailable for this game image");
+        rejectMount();
+        return;
     }
     const auto now=GetTickCount64();
     if(now<retryAfter)return;
@@ -990,9 +1108,14 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     deadline=GetTickCount64()+200;
 }
 void VISE_CALL tick(void*,double dt){
-    wheelFooter.setOpen(reportWheel());
+    const bool wheelOpen=reportWheel();
+    wheelFooter.setOpen(wheelOpen);
     reportFooter();
-    if(makeWeapon)finishReplica();
+    if(makeWeapon){
+        const auto now=GetTickCount64();
+        finishReplica(now);
+        finishGripCapture(now,wheelOpen);
+    }
     static double elapsed=0;
     elapsed+=dt;
     if(elapsed<1)return;
@@ -1069,7 +1192,7 @@ void VISE_CALL tick(void*,double dt){
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     host=vise::Host(api);
     if(auto st=host.check();st!=VISE_OK)return st;
-    if(auto st=vise::fill_info(info,"double-trouble-pose","0.1.0","Double Trouble");st!=VISE_OK)return st;
+    if(auto st=vise::fill_info(info,"double-trouble-pose","0.1.1","Double Trouble");st!=VISE_OK)return st;
     vise_target_image_info_v1 img{};
     if(!host.has_hooks() || !host.has_events() || host.target_image(&img)!=VISE_OK)
         return VISE_ERR_NOT_SUPPORTED;
@@ -1160,6 +1283,14 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     }
     hudScreenVisible=reinterpret_cast<HudScreenVisible*>(img.base_address+0xe87b0);
     resolvePhysical=reinterpret_cast<Resolve*>(img.base_address+0x350170);
+    const uint8_t attachmentStart[]={0xb8,0x11,0x05,0,0,0x48,0x8d,0x15,0xe4,0x1c,0xad,0x05};
+    const uint8_t childAnchorStart[]={0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x70,0x48,0x89,0xce,0x8b,0x8a,0x9c,0,0,0};
+    if(!std::memcmp(base+0x50ed6c0,attachmentStart,sizeof attachmentStart) &&
+       !std::memcmp(base+0x4faa640,childAnchorStart,sizeof childAnchorStart)){
+        physicalAttachment=reinterpret_cast<WeaponComponent*>(img.base_address+0x50ed6c0);
+        readChildAnchor=reinterpret_cast<ReadChildAnchor*>(img.base_address+0x4faa640);
+        host.log(VISE_LOG_INFO,"[DTgrip] native socket and weapon anchor ready");
+    }
     const uint8_t drawableStart[]={0x56,0x48,0x83,0xec,0x20,0xe8,0x46,0x5c,0x7e,0xff,
                                    0x48,0x85,0xc0,0x74,0x1e};
     if(!std::memcmp(base+0xc51680,drawableStart,sizeof drawableStart))

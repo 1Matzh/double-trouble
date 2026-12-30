@@ -2,7 +2,7 @@
 
 ## In progress
 
-- **Verify the sidearm grips in play.** The fixed mounts now use measurements for 19 base sidearms and 45 unique configurations. Compare base and unique weapons that share a spec while switching between them. Specs `0x5AAE9333` and `0x6AF53031` remain pending because the calibration run could not draw them. [Calibration coverage](https://github.com/1Matzh/double-trouble/blob/main/docs/TESTING.md#calibration-coverage-on-1021)
+- **Verify native sidearm mounts in play.** Compare base and unique weapons while switching in motion with both protagonists. Check captures that take longer to settle and confirm the two remaining sidearm specs draw correctly before enabling them. [Testing guide](https://github.com/1Matzh/double-trouble/blob/main/docs/TESTING.md#in-game-checks)
 - **Verify direct mirroring.** Compare both arms during idle, walking, running, jumping and holstering the weapon behind the back. The current build uses the right arm's live pose as the source throughout.
 
 ## Planned

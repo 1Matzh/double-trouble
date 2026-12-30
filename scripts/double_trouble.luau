@@ -3,7 +3,7 @@
 -- Contributions to Double Trouble are allowed under the Double Trouble Code Use and Contribution License.
 -- See LICENSE in the repository or the release package for the full terms.
 
--- Version 0.1.0. VISE 1.1.0, story mode 1.0.2.1.
+-- Version 0.1.1. VISE 1.1.0 or later, story mode 1.0.2.1.
 local call=vise.native.call
 local emit=vise.events.emit
 local uniqueVariants=require("shortarm_variants")
@@ -46,33 +46,32 @@ local function guidAt(ped,point)
     if call("WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT","h,buf,i32,b->b",ped,guid,point,false) then return readGuid() end
 end
 
--- Measured in the player's native one-hand carry stance. Translation in meters
--- and ZXY Euler angles in radians, relative to SKEL_L_Hand.
-local weaponGrips={
-    [0x362C337E]={0.0990,0.0235,0.0389,-1.1167,-2.4236,-2.4214}, -- Girardi ES9
-    [0x241C85A2]={0.1174,0.0485,0.0349,-1.2462,-2.4945,-2.5342}, -- Wortham W-10
-    [0x63701876]={0.1421,0.0213,0.0537,-1.1166,-2.4237,-2.4215},
-    [0x29EB8AE0]={0.1516,0.0510,0.0459,-1.1166,-2.4229,-2.4212},
-    [0xB46F4EFE]={0.0989,0.0235,0.0390,-1.1167,-2.4236,-2.4213},
-    [0x5875B5DC]={0.1311,0.0230,0.0495,-1.1167,-2.4232,-2.4211},
-    [0x58A6DAA2]={0.1311,0.0230,0.0495,-1.1167,-2.4235,-2.4214},
-    [0x9FCAD864]={0.1056,0.0289,0.0409,-1.1166,-2.4236,-2.4214},
-    [0xA0F6D6A7]={0.1320,0.0485,0.0404,-1.1167,-2.4231,-2.4212},
-    [0x7F0243FE]={0.1515,0.0510,0.0461,-1.1167,-2.4231,-2.4211},
-    [0x63900E61]={0.1279,0.0560,0.0367,-1.2737,-2.1584,-2.2516},
-    [0xB0942FB7]={0.1331,0.0648,0.0361,-1.2737,-2.1584,-2.2518},
-    [0x796A1F2A]={0.1284,0.0517,0.0378,-1.2736,-2.1584,-2.2522},
-    [0xA96D4140]={0.1248,0.0469,0.0374,-1.2737,-2.1585,-2.2518},
-    [0x40C2BFB8]={0.1217,0.0479,0.0367,-1.2737,-2.1586,-2.2521},
-    [0x3B209582]={0.0984,0.0340,0.0390,-1.2670,-2.5820,-2.6212},
-    [0x817F229B]={0.1158,0.0572,0.0315,-1.1884,-2.6919,-2.6771},
-    [0xF591E1D5]={0.1323,0.0249,0.0490,-1.1166,-2.4234,-2.4211},
-    [0xCECD88AB]={0.1049,0.0569,0.0311,-1.2737,-2.1584,-2.2516},
+-- Sidearm specs supported by the Dual Wield draw path.
+local supportedSidearms={
+    [0x362C337E]=true, -- Girardi ES9
+    [0x241C85A2]=true, -- Wortham W-10
+    [0x63701876]=true,
+    [0x29EB8AE0]=true,
+    [0xB46F4EFE]=true,
+    [0x5875B5DC]=true,
+    [0x58A6DAA2]=true,
+    [0x9FCAD864]=true,
+    [0xA0F6D6A7]=true,
+    [0x7F0243FE]=true,
+    [0x63900E61]=true,
+    [0xB0942FB7]=true,
+    [0x796A1F2A]=true,
+    [0xA96D4140]=true,
+    [0x40C2BFB8]=true,
+    [0x3B209582]=true,
+    [0x817F229B]=true,
+    [0xF591E1D5]=true,
+    [0xCECD88AB]=true,
 }
 
-local function gripFor(source,spec)
+local function variantFor(source,spec)
     local family=uniqueVariants[spec]
-    if not family then return weaponGrips[spec],0 end
+    if not family then return 0 end
     local mods={}
     local function hasMod(id)
         if mods[id]==nil then
@@ -82,16 +81,14 @@ local function gripFor(source,spec)
     end
     local best
     for _,variant in ipairs(family.variants) do
-        if not variant.grip then continue end
-        if hasMod(variant.id) then return variant.grip,variant.id end
+        if hasMod(variant.id) then return variant.id end
         local complete=true
         for _,id in ipairs(variant.mods) do
             if not hasMod(id) then complete=false break end
         end
         if complete and (not best or #variant.mods>#best.mods) then best=variant end
     end
-    if best then return best.grip,best.id end
-    return weaponGrips[spec],0
+    return if best then best.id else 0
 end
 
 local function mountBarrel(grip)
@@ -112,14 +109,31 @@ local function releaseReplica()
     pauseReplica()
     if mode.source then emit(replicaEvent,0) end
     mode.source,mode.instance,mode.replica,mode.attachBone,mode.retry=nil,nil,nil,nil,nil
-    mode.grip,mode.variant,mode.gripDirty=nil,nil,false
+    mode.nativeGrip,mode.variant,mode.variantDirty,mode.mountUnavailable=nil,nil,false,false
 end
 
-vise.events.on("double_trouble:replica:ready",function(hex)
-    if not mode.source or type(hex)~="string" or #hex~=32 or not string.match(hex,"^%x+$") then return end
-    local replica=string.gsub(hex,"..",function(byte) return string.char(tonumber(byte,16)) end)
+local function decodeHandle(hex)
+    if type(hex)=="string" and #hex==32 and string.match(hex,"^%x+$") then
+        return (string.gsub(hex,"..",function(byte) return string.char(tonumber(byte,16)) end))
+    end
+end
+
+vise.events.on("double_trouble:replica:ready",function(payload)
+    if not mode.source or not mode.instance or type(payload)~="table" or decodeHandle(payload[1])~=mode.instance then return end
+    if #payload==1 then
+        mode.mountUnavailable=true
+        return
+    end
+    local replica=decodeHandle(payload[2])
+    if not replica or #payload~=8 then return end
+    local grip={}
+    for i=1,6 do
+        local value=payload[i+2]
+        if type(value)~="number" or not (math.abs(value)<=(if i<=3 then .3 else math.pi+1e-6)) then return end
+        grip[i]=value
+    end
     if mode.replica~=replica then mode.attachBone=nil end
-    mode.replica=replica
+    mode.replica,mode.nativeGrip,mode.mountUnavailable=replica,grip,false
 end)
 
 local function availableHands(ped,source)
@@ -141,7 +155,7 @@ local function availableHands(ped,source)
 end
 
 local function updateReplica(ped,selected,instance,dt)
-    if not weaponGrips[selected] or not instance or mode.enabled[instance]~=selected then
+    if not supportedSidearms[selected] or not instance or mode.enabled[instance]~=selected then
         releaseReplica()
         return
     end
@@ -155,15 +169,15 @@ local function updateReplica(ped,selected,instance,dt)
     if not mode.showing and guidAt(ped,0)~=instance then pauseReplica() return end
     local leftBone=availableHands(ped,source)
     if not leftBone then pauseReplica() return end
-    if not mode.grip or mode.gripDirty then
-        local grip,variant=gripFor(source,selected)
-        if mode.grip and mode.grip~=grip then
+    if mode.variant==nil or mode.variantDirty then
+        local variant=variantFor(source,selected)
+        if mode.variant~=nil and mode.variant~=variant then
             releaseReplica()
             mode.source,mode.instance=source,instance
         end
-        mode.grip,mode.variant,mode.gripDirty=grip,variant,false
+        mode.variant,mode.variantDirty=variant,false
     end
-    local grip=mode.grip
+    if mode.mountUnavailable then return end
     if not exists(mode.replica) then
         if mode.showing then pauseReplica() end
         mode.retry=(mode.retry or 0)-dt
@@ -175,12 +189,13 @@ local function updateReplica(ped,selected,instance,dt)
     end
     if mode.attachBone~=leftBone or not call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",mode.replica,ped) then
         -- The native attachment owns the world transform from this point on.
+        local grip=mode.nativeGrip
         call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",mode.replica,ped,leftBone,
             grip[1],grip[2],grip[3],grip[4],grip[5],grip[6],false,false,false,true,2)
         if not call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",mode.replica,ped) then pauseReplica() return end
         mode.attachBone=leftBone
         emit(barrelEvent,mountBarrel(grip))
-        vise.log(string.format("[DTgrip] weapon=%08X fixed left-hand mount xyz=%.4f,%.4f,%.4f radians=%.4f,%.4f,%.4f variant=%08X",
+        vise.log(string.format("[DTgrip] weapon=%08X fixed left-hand mount xyz=%.4f,%.4f,%.4f radians=%.4f,%.4f,%.4f variant=%08X source=native-socket",
             selected,grip[1],grip[2],grip[3],grip[4],grip[5],grip[6],mode.variant))
     end
     if not mode.showing then
@@ -224,14 +239,14 @@ local function wheelWeapons(ped,selected,instance)
     -- in the wheel. Only the matching inventory selection and hand can fill it.
     if (not firstOccupied or not secondOccupied)
         and (not firstOccupied or first) and (not secondOccupied or second)
-        and instance and weaponGrips[selected]
+        and instance and supportedSidearms[selected]
         and (not first or first.instance~=instance) and (not second or second.instance~=instance)
         and guidAt(ped,0)==instance and weaponType(weaponAt(ped,0))==selected then
         local drawn={id=selected,instance=instance}
         if secondOccupied then first=drawn else second=drawn end
     end
-    first=if first and weaponGrips[first.id] then first else nil
-    second=if second and weaponGrips[second.id] then second else nil
+    first=if first and supportedSidearms[first.id] then first else nil
+    second=if second and supportedSidearms[second.id] then second else nil
     local order=wheel.order
     if order and sameWeapon(first,order[2]) and sameWeapon(second,order[1]) then
         return second,first
@@ -255,7 +270,7 @@ vise.events.on("double_trouble:wheel",function(open)
     wheel.open=open==true
     wheel.changed=true
     if wheel.open then
-        mode.gripDirty=true
+        mode.variantDirty=true
     else
         wheel.closingFocus=wheel.nativeFocus or wheel.focus
         wheel.nativeFocus,wheel.customizing=nil,false
@@ -464,4 +479,4 @@ vise.on_unload(function()
     hideWheelCommand()
     releaseReplica()
 end)
-log("0.1.0 | Hold V in the weapon wheel | Per-weapon settings")
+log("0.1.1 | Hold V in the weapon wheel | Per-weapon settings")

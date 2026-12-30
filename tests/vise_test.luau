@@ -20,6 +20,7 @@ local footerProgress=0
 local footerLabels={"Equip Dual Wield","Unequip Dual Wield"}
 local builds,deletes,pauses=0,0,0
 local attachmentCount,lastGrip=0,nil
+local mockMount,mountPending
 local quarterMile,alternateEs9=0xF823D5F4,0x026F10C5
 local expectedGrips={
     [es9]={.0990,.0235,.0389,-1.1167,-2.4236,-2.4214},
@@ -45,6 +46,9 @@ local defaultInstances={[es9]=string.rep("K",16),[compact]=string.rep("D",16),
     [k17]=string.rep("P",16),[unmeasured]=string.rep("U",16)}
 local actualClone=string.rep("R",16)
 local function isClone(h) return h==actualClone end
+local function hexHandle(handle)
+    return (string.gsub(handle,".",function(byte) return string.format("%02x",string.byte(byte)) end))
+end
 
 local function drawnWeapon()
     if selected==compact or selected==k17 or selected==unmeasured then return ordinary end
@@ -100,12 +104,23 @@ vise={
             assert(name=="double_trouble:replica")
             if value==0 then
                 visible,ready,attached=false,false,false
+                mountPending=false
                 deletes+=1
-            elseif value==1 and not ready then
-                ready=true
-                types[clone]=selected
+            elseif value==1 and not ready and not mountPending then
+                local instance=hexHandle(selectedInstance or defaultInstances[selected])
                 builds+=1
-                runEvent("double_trouble:replica:ready",string.rep("52",16))
+                if mockMount==false then
+                    mountPending=true
+                else
+                    local mountId=selected
+                    if drawnWeapon()==secondPistol then
+                        mountId=if modsByWeapon[secondPistol][quarterMile] then quarterMile else alternateEs9
+                    end
+                    ready=true
+                    types[clone]=selected
+                    runEvent("double_trouble:replica:ready",{instance,hexHandle(actualClone),
+                        table.unpack(mockMount or expectedGrips[mountId])})
+                end
             elseif value==2 then
                 assert(attached and ready)
                 visible=true
@@ -405,7 +420,7 @@ wheel(true,.413,.225)
 modsByWeapon[secondPistol]=replacementMods
 wheel(false)
 step(4)
-assert(builds==8 and mirror and visible, "A changed configuration must rebuild once with the measured kit grip")
+assert(builds==8 and mirror and visible, "A changed configuration must rebuild once and capture its own mount")
 assertGrip(alternateEs9)
 local queriesAfterMount=modQueries
 stableCount=attachmentCount
@@ -417,16 +432,16 @@ firstInstance,secondInstance,selectedInstance=nil,nil,nil
 types[ordinary]=unmeasured
 local buildsBefore=builds
 wheel(true,.559,.331)
-assert(not footerLabel, "An unmeasured shortarm must not offer Dual Wield")
+assert(not footerLabel, "An unsupported sidearm must not offer Dual Wield")
 hold(12)
 assert(not footerLabel and footerProgress==0)
 wheel(false)
 step(6)
-assert(builds==buildsBefore and not visible and not mirror, "An unmeasured shortarm must not draw a replica")
+assert(builds==buildsBefore and not visible and not mirror, "An unsupported sidearm must not draw a replica")
 selected,slot2=k17,k17
 types[ordinary]=k17
 wheel(true,.559,.331)
-assert(footerLabel=="Equip Dual Wield", "The K17 must be eligible after importing its one-hand grip")
+assert(footerLabel=="Equip Dual Wield", "The K17 must still be eligible with the native-only mount")
 hold(12)
 wheel(false)
 step(6)
@@ -457,10 +472,40 @@ assertGrip(k17)
 wheel(true,.413,.225,0)
 assert(footerLabel=="Equip Dual Wield", "The other card keeps its own setting after the physical reorder")
 wheel(false)
-selected,slot2=es9,es9
+
+closed=true
+step(1)
+closed=false
+selected,slot2,slot3=es9,es9,0
+selectedInstance,firstInstance,secondInstance,handInstance=nil,nil,nil,nil
+local nativeGrip={.1219,.0606,.0064,-1.1169,-2.8785,-2.916}
+mockMount=false
+local beforeWaiting=builds
+local mountsBeforeWaiting=attachmentCount
+wheel(true,.559,.331)
+hold(12)
+wheel(false)
+step(40)
+assert(builds==beforeWaiting+1 and attachmentCount==mountsBeforeWaiting and not mirror and not visible,
+    "A pending mount must leave the stock weapon alone and avoid recreating the replica")
+runEvent("double_trouble:replica:ready",{hexHandle(defaultInstances[compact]),hexHandle(actualClone),table.unpack(nativeGrip)})
+step(10)
+assert(builds==beforeWaiting+1 and not mirror and not visible,
+    "A result for a different weapon instance must be ignored")
+ready,mountPending=true,false
+runEvent("double_trouble:replica:ready",{hexHandle(defaultInstances[es9]),hexHandle(actualClone),table.unpack(nativeGrip)})
+step(2)
+assert(builds==beforeWaiting+1 and mirror and visible,"A delayed mount must attach on the same draw")
+for i,component in ipairs(nativeGrip) do
+    assert(lastGrip[i]==component,"The replica must use the delayed native mount")
+end
+stableCount=attachmentCount
+step(16)
+assert(attachmentCount==stableCount,"A native stock mount must stay fixed after attaching")
+
 wheel(true,.559,.331)
 assert(footerLabel)
 unload()
 assert(not footerLabel)
 wheel(false)
-print("VISE mock OK: native footer, fixed base and variant grips, per-instance settings, interaction pause, death and no inventory mutation")
+print("VISE mock OK: native footer, delayed native-only mounts, per-instance settings and interaction pause")

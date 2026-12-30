@@ -10,7 +10,7 @@ Dual wield supported sidearms in GTA VI story mode. Equip Dual Wield directly fr
 ## Install
 
 1. Install VISE into your runner and close the game.
-2. From the [0.1.0 release](https://github.com/1Matzh/double-trouble/releases/tag/v0.1.0), download `double-trouble-0.1.0-vise.zip`.
+2. From the [0.1.1 release](https://github.com/1Matzh/double-trouble/releases/tag/v0.1.1), download `double-trouble-0.1.1-vise.zip`.
 3. Copy the ZIP's `scripts` and `plugins` folders into the runner folder beside its executable. Merge them with the existing folders so the files land at these paths:
 
    ```text
@@ -23,21 +23,21 @@ Dual wield supported sidearms in GTA VI story mode. Equip Dual Wield directly fr
 
 ## Use
 
-1. Open the weapon wheel and highlight a supported sidearm. This release includes measured grips for 19 base sidearms and 45 stock unique configurations.
+1. Open the weapon wheel and highlight a supported sidearm.
 2. Hold **V** on **Equip Dual Wield** beside **Drop**. The label switches when the hold completes.
 3. Close the wheel on that sidearm to draw it in both hands. Repeat on **Unequip Dual Wield** to turn the mode off.
 
-Each weapon instance has its own setting for the current session. The left hand mirrors the live right-arm pose while it is free. The second weapon fires from its own muzzle, while the game manages ammo and reloading through the original weapon. The copy disappears during interactions that need the left hand and returns when the hand is free.
+Each weapon instance has its own setting for the current session. The left hand mirrors the live right-arm pose while it is free, and the second weapon attaches using the character's weapon bones. The second weapon fires from its own muzzle, while the game manages ammo and reloading through the original weapon. The copy disappears during interactions that need the left hand and returns when the hand is free.
 
 ## Roadmap
 
 - Extend weapon animation and effects support across sidearms.
 - Reduce extra left-arm motion from stock animations and fix the remaining aiming deformation at extreme angles.
 - Finish the wheel's hold-indicator reset and add the game's confirmation sound.
-- Measure the two remaining sidearm specs and verify grips across base and unique variants.
+- Verify native grips across base and unique variants and test the two remaining sidearm specs before enabling them.
 - Investigate the native one-handed stance for longarm support.
 
-See the [full roadmap](docs/ROADMAP.md) and [0.1.0 release notes](docs/releases/0.1.0.md) for details and known limitations.
+See the [full roadmap](docs/ROADMAP.md) and [0.1.1 release notes](docs/releases/0.1.1.md) for details and known limitations.
 
 ## Uninstall
 

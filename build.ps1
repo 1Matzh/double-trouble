@@ -6,7 +6,7 @@
 
 param([string]$Runner=$env:VODKA_DIR)
 $ErrorActionPreference='Stop'
-$releaseVersion='0.1.0'
+$releaseVersion='0.1.1'
 if (!$Runner) { throw 'Pass -Runner or set VODKA_DIR.' }
 $profile=Join-Path (Resolve-Path -LiteralPath $Runner).Path 'profiles/natives.1.0.2.1.json'
 Push-Location $PSScriptRoot

@@ -5,6 +5,7 @@
 
 #define NOMINMAX
 #include "../native/aim.hpp"
+#include "../native/grip.hpp"
 #include "../native/shot.hpp"
 #include "../native/wheel_footer.hpp"
 #include <cassert>
@@ -13,6 +14,93 @@
 #include <iterator>
 using namespace dt;
 static Scratch s;
+static void gripTests(){
+    const GripFrame wrist{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}, {}};
+    GripFrame socket{{{.9934090f,-.0117508f,-.1140199f,0},
+                      {.0592901f,.9039985f,.4234045f,0},
+                      {.0980984f,-.4273741f,.8987369f,0}},
+                     {.0716f,.0227f,-.0189f,0}};
+    GripFrame child{{{1,0,0,0},{0,0,1,0},{0,-1,0,0}}, {-.0481f,0,-.0425f,0}};
+    GripMount mount{};
+    const auto close=[](V got,V expected){
+        const auto difference=sub(got,expected);
+        assert(dot(difference,difference)<.0005f*.0005f);
+    };
+    assert(mirroredGripMount(wrist,socket,child,mount));
+    close(mount.position,{.1219f,.0606f,.0064f,0});
+    close(mount.euler,{-1.1169f,-2.8785f,-2.9160f,0});
+
+    socket={{{.9490577f,.0241174f,-.3141780f,0},
+             {.0810674f,.9448159f,.3174128f,0},
+             {.3044956f,-.3267127f,.8947297f,0}},
+            {.0816f,.0257f,-.0291f,0}};
+    child.origin={-.0719f,0,-.0329f,0};
+    assert(mirroredGripMount(wrist,socket,child,mount));
+    close(mount.position,{.1525f,.0585f,.0412f,0});
+    close(mount.euler,{-1.1078f,-2.3613f,-2.3914f,0});
+
+    // Moving and turning the character together leaves the hand-local mount unchanged.
+    auto movingWrist=wrist,movingSocket=socket;
+    const V heading{0,0,.70710678f,.70710678f}, location{950,240,20,0};
+    for(auto* frame:{&movingWrist,&movingSocket}){
+        for(auto& axis:frame->axis)axis=turn(heading,axis);
+        frame->origin=add(location,turn(heading,frame->origin));
+    }
+    GripMount moving{};
+    assert(mirroredGripMount(movingWrist,movingSocket,child,moving));
+    close(moving.position,mount.position);
+    close(moving.euler,mount.euler);
+    child.axis[2]=child.axis[1];
+    assert(!mirroredGripMount(movingWrist,movingSocket,child,moving));
+    puts("Native socket mount reproduces the Mustang and Kalinga samples across poses");
+}
+
+static void gripCaptureTests(){
+    GripCapture capture;
+    assert(!capture.due(1000));
+    capture.start(1000);
+    assert(!capture.due(1099));
+
+    const GripMount draw{{.1295f,.0654f,.0268f,0},{-1.1239f,-2.4309f,-2.4616f,0}};
+    const GripMount settled{{.1222f,.0562f,.0056f,0},{-1.1167f,-2.8787f,-2.9162f,0}};
+    assert(capture.due(1100) && !capture.observe(1100,nullptr));
+    assert(capture.due(1150) && !capture.observe(1150,&draw));
+    assert(capture.due(1200) && !capture.observe(1200,&draw));
+    assert(capture.due(1250) && !capture.observe(1250,&settled));
+    assert(capture.due(1300) && !capture.observe(1300,&settled));
+    assert(capture.due(1350) && !capture.observe(1350,&settled));
+    assert(capture.due(1400) && capture.observe(1400,&settled));
+
+    capture.start(2000);
+    auto drifting=settled;
+    for(uint64_t now=2100;now<=2250;now+=50){
+        assert(capture.due(now) && !capture.observe(now,&drifting));
+        drifting.position.x+=.002f;
+    }
+    for(uint64_t now=2850;now<=3650;now+=100){
+        assert(capture.due(now) && !capture.observe(now,nullptr));
+        assert(!capture.due(now+50));
+    }
+    assert(capture.due(3750) && !capture.observe(3750,&settled));
+    assert(capture.due(3850) && !capture.observe(3850,&settled));
+    assert(capture.due(3950) && !capture.observe(3950,&settled));
+    assert(capture.due(4050) && capture.observe(4050,&settled));
+    capture={};
+    assert(!capture.due(4150));
+
+    capture.start(5000);
+    auto acrossWrap=settled;
+    acrossWrap.euler.z=3.14f;
+    assert(capture.due(5100) && !capture.observe(5100,&acrossWrap));
+    capture.pause();
+    assert(!capture.due(6000));
+    assert(capture.due(6100) && !capture.observe(6100,&acrossWrap));
+    acrossWrap.euler.z=-3.14f;
+    assert(capture.due(6150) && !capture.observe(6150,&acrossWrap));
+    assert(capture.due(6200) && !capture.observe(6200,&acrossWrap));
+    assert(capture.due(6250) && capture.observe(6250,&acrossWrap));
+    puts("Mount capture keeps trying at a limited rate and publishes only a stable draw");
+}
 static void shotTests(){
     int player=1,other=2;
     alignas(16) const V right{610,408,32,0},left{609.5f,408.2f,32.1f,0},destination{610,430,32,1};
@@ -296,6 +384,8 @@ int main(){
     assert(!footer.setCommand("50"));
     assert(!footer.setCommand("4294967296"));
     puts("Native footer JSON command states OK");
+    gripTests();
+    gripCaptureTests();
     shoulderTests();
     aimTests();
     shotTests();
