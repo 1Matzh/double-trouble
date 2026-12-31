@@ -10,7 +10,7 @@ local uniqueVariants=require("shortarm_variants")
 local mirrorEvent="double_trouble:pose"
 local replicaEvent="double_trouble:replica"
 local barrelEvent="double_trouble:aim:barrel"
-local wheel={open=false,items=false,progress=0,slots={}}
+local wheel={open=false,items=false,progress=0,slots={},order={}}
 local mode={enabled={}}
 
 local function log(message)
@@ -68,6 +68,22 @@ local supportedSidearms={
     [0xF591E1D5]=true,
     [0xCECD88AB]=true,
 }
+
+local longarmTypes={}
+local function isLongarm(spec)
+    if not spec or spec==0 or supportedSidearms[spec] then return false end
+    if longarmTypes[spec]==nil then
+        longarmTypes[spec]=call("WEAPON::_IS_WEAPON_A_LONGARM","u32->b",spec)==true
+            and not call("WEAPON::_IS_WEAPON_A_SHORTARM","u32->b",spec)
+            and call("WEAPON::IS_WEAPON_A_GUN","u32->b",spec)==true
+    end
+    return longarmTypes[spec]
+end
+
+local function stockLongarm(ped,object)
+    if not isLongarm(weaponType(object)) then return false end
+    return object==weaponAt(ped,1) or object==weaponAt(ped,9) or object==weaponAt(ped,10)
+end
 
 local function variantFor(source,spec)
     local family=uniqueVariants[spec]
@@ -136,12 +152,15 @@ vise.events.on("double_trouble:replica:ready",function(payload)
     mode.replica,mode.nativeGrip,mode.mountUnavailable=replica,grip,false
 end)
 
-local function availableHands(ped,source)
+local function availableHands(ped,source,longarm)
     if call("TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION","h,b->b",ped,false)
        or call("TASK::GET_IS_TASK_ACTIVE","h,i32->b",ped,0x00D) then return end
     local left=call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND","h->h",ped)
     local right=call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND","h->h",ped)
-    if (left~=mode.replica and exists(left)) or (right~=source and exists(right)) then return end
+    if right~=source and exists(right) then return end
+    if left~=mode.replica and exists(left)
+        and not (longarm and left==source and right==source)
+        and not stockLongarm(ped,left) then return end
     local li=call("PED::GET_PED_BONE_INDEX","h,i32->i32",ped,leftTag)
     local ri=call("PED::GET_PED_BONE_INDEX","h,i32->i32",ped,rightTag)
     if li<0 or ri<0 or li==ri then return end
@@ -155,7 +174,7 @@ local function availableHands(ped,source)
 end
 
 local function updateReplica(ped,selected,instance,dt)
-    if not supportedSidearms[selected] or not instance or mode.enabled[instance]~=selected then
+    if not instance or mode.enabled[instance]~=selected then
         releaseReplica()
         return
     end
@@ -167,7 +186,7 @@ local function updateReplica(ped,selected,instance,dt)
         mode.source,mode.instance=source,instance
     end
     if not mode.showing and guidAt(ped,0)~=instance then pauseReplica() return end
-    local leftBone=availableHands(ped,source)
+    local leftBone=availableHands(ped,source,isLongarm(selected))
     if not leftBone then pauseReplica() return end
     if mode.variant==nil or mode.variantDirty then
         local variant=variantFor(source,selected)
@@ -232,22 +251,27 @@ local function holsterWeapon(ped,point)
     return {id=id,instance=instance},true
 end
 
-local function wheelWeapons(ped,selected,instance)
-    local first,firstOccupied=holsterWeapon(ped,2)
-    local second,secondOccupied=holsterWeapon(ped,3)
+local sidearms={first=1,second=2,firstPoint=2,secondPoint=3,supports=function(spec) return supportedSidearms[spec] end}
+local longarms={first=3,second=4,firstPoint=9,secondPoint=10,supports=isLongarm}
+local groups={sidearms,sidearms,longarms,longarms}
+local nativeSlots={[0]=2,[1]=1,[4]=3,[6]=4}
+
+local function wheelWeapons(group,ped,selected,instance)
+    local first,firstOccupied=holsterWeapon(ped,group.firstPoint)
+    local second,secondOccupied=holsterWeapon(ped,group.secondPoint)
     -- The drawn gun leaves its physical holster even though its card stays
     -- in the wheel. Only the matching inventory selection and hand can fill it.
     if (not firstOccupied or not secondOccupied)
         and (not firstOccupied or first) and (not secondOccupied or second)
-        and instance and supportedSidearms[selected]
+        and instance and group.supports(selected)
         and (not first or first.instance~=instance) and (not second or second.instance~=instance)
         and guidAt(ped,0)==instance and weaponType(weaponAt(ped,0))==selected then
         local drawn={id=selected,instance=instance}
-        if secondOccupied then first=drawn else second=drawn end
+        if secondOccupied or (not firstOccupied and group==longarms) then first=drawn else second=drawn end
     end
-    first=if first and supportedSidearms[first.id] then first else nil
-    second=if second and supportedSidearms[second.id] then second else nil
-    local order=wheel.order
+    first=if first and group.supports(first.id) then first else nil
+    second=if second and group.supports(second.id) then second else nil
+    local order=wheel.order[group]
     if order and sameWeapon(first,order[2]) and sameWeapon(second,order[1]) then
         return second,first
     end
@@ -291,8 +315,7 @@ vise.events.on("double_trouble:wheel:state",function(state)
         wheel.nativeFocus,wheel.customizing=nil,false
         return
     end
-    -- QuickSelect focus 0 points to the shortarm at attachment 3.
-    wheel.nativeFocus=if focus<2 then 2-focus else 0
+    wheel.nativeFocus=nativeSlots[focus] or 0
     wheel.customizing=state>=16
 end)
 
@@ -337,14 +360,15 @@ local function updateWheel(ped,selected,instance,dt)
         else
             local slot=wheel.closingFocus
             local choice=wheel.choice
-            if not wheel.items and (slot==1 or slot==2) and wheel.slots[slot] then
-                wheel.commit={slot=slot,first=wheel.slots[1],second=wheel.slots[2],
+            local group=groups[slot]
+            if not wheel.items and group and wheel.slots[slot] then
+                wheel.commit={slot=slot,group=group,first=wheel.slots[group.first],second=wheel.slots[group.second],
                     openingInstance=wheel.openingInstance,openingFocus=wheel.openingFocus,
                     choice=if choice and choice.slot==slot then choice else nil}
             else
                 wheel.commit=nil
             end
-            wheel.commitTime=.8
+            wheel.commitTime=if group==longarms then 1.6 else .8
             wheel.confirmTime,wheel.confirmInstance=0,nil
             wheel.choice,wheel.cursor,wheel.closingFocus=nil,nil,nil
         end
@@ -358,7 +382,8 @@ local function updateWheel(ped,selected,instance,dt)
             local fromSecond=isWeapon(commit.second,selected,instance)
             local choice=commit.choice
             local exact=isWeapon(choice,selected,instance)
-            local confirmedSlot=if fromFirst then 1 else 2
+            local group=commit.group
+            local confirmedSlot=if fromFirst then group.first else group.second
             -- Drawing a gun can change its physical holster relative to its
             -- wheel card. An unchanged draw can verify only its opening card.
             local selectedCard=confirmedSlot==commit.slot or instance~=commit.openingInstance
@@ -372,7 +397,7 @@ local function updateWheel(ped,selected,instance,dt)
             end
             if wheel.confirmTime>=.15 and ((exact and not choice.enabled) or
                 (guidAt(ped,0)==instance and weaponType(weaponAt(ped,0))==selected)) then
-                wheel.order=if confirmedSlot==commit.slot then {commit.first,commit.second}
+                wheel.order[group]=if confirmedSlot==commit.slot then {commit.first,commit.second}
                     else {commit.second,commit.first}
                 if choice then
                     local enabled=if exact then choice.enabled else mode.enabled[instance]~=selected
@@ -405,7 +430,8 @@ local function updateWheel(ped,selected,instance,dt)
     end
     wheel.scan-=dt
     if wheel.scan<=0 then
-        wheel.slots[1],wheel.slots[2]=wheelWeapons(ped,selected,instance)
+        wheel.slots[1],wheel.slots[2]=wheelWeapons(sidearms,ped,selected,instance)
+        wheel.slots[3],wheel.slots[4]=wheelWeapons(longarms,ped,selected,instance)
         wheel.scan=.10
     end
     local x,y=vise.input.pad_axis("RX"),vise.input.pad_axis("RY")
@@ -416,8 +442,10 @@ local function updateWheel(ped,selected,instance,dt)
     elseif wheel.cursor~=nil then
         wheel.focus=wheel.cursor
     elseif wheel.focus==nil then
-        local first,second=wheel.slots[1],wheel.slots[2]
-        wheel.focus=if first and first.instance==instance then 1 elseif second and second.instance==instance then 2 else 0
+        wheel.focus=0
+        for slot=1,4 do
+            if isWeapon(wheel.slots[slot],selected,instance) then wheel.focus=slot break end
+        end
     end
     local candidate=if wheel.items then nil else wheel.slots[wheel.focus]
     if held and candidate then call("PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,cameraAction,true) end
@@ -427,8 +455,9 @@ local function updateWheel(ped,selected,instance,dt)
         if wheel.holding~=candidate.instance then wheel.holding,wheel.progress=candidate.instance,0 end
         wheel.progress=math.min(holdSeconds,wheel.progress+dt)
         if wheel.progress>=holdSeconds then
-            local first,second=wheelWeapons(ped,selected,instance)
-            local live=if wheel.focus==1 then first else second
+            local group=groups[wheel.focus]
+            local first,second=wheelWeapons(group,ped,selected,instance)
+            local live=if wheel.focus==group.first then first else second
             if live and live.instance==candidate.instance and live.id==candidate.id then
                 local enabled=not previewEnabled(live)
                 wheel.choice=if enabled~=(mode.enabled[live.instance]==live.id)
@@ -459,14 +488,16 @@ vise.on_tick(function(dt)
         hideWheelCommand()
         releaseReplica()
         table.clear(mode.enabled)
-        lastPed,wheel.commit,wheel.choice,wheel.scan,wheel.order=nil,nil,nil,0,nil
+        lastPed,wheel.commit,wheel.choice,wheel.scan=nil,nil,nil,0
+        table.clear(wheel.order)
         return
     end
     if lastPed and lastPed~=ped then
         hideWheelCommand()
         releaseReplica()
         table.clear(mode.enabled)
-        wheel.commit,wheel.choice,wheel.scan,wheel.order=nil,nil,0,nil
+        wheel.commit,wheel.choice,wheel.scan=nil,nil,0
+        table.clear(wheel.order)
     end
     lastPed=ped
     local selected=call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped)

@@ -34,7 +34,18 @@ Look for `[DTfooter] native PromptRegistry command hook ready` at startup and th
 - Watch the slide or cylinder after each hit. `[DTweaponAnim]` counts matched drawable rigs, right and left pose evaluations, and changed replica bones during the 300 ms after each accepted left shot. `copied` counts left pose evaluations that changed a bone. `rejected` counts left pose evaluations without a fresh matching right pose or with an incompatible layout. A positive count needs a visual check that the mechanism actually moved. Keep the stock magazine count and a fixed grip under observation while switching weapons and repeating the test.
 - Save, close the game, temporarily disable the mod and load the same save. The stock weapons should remain in their slots.
 
-Look for `[Double Trouble] Dual Wield enabled`, `[DTreplica] temporary copy ready`, and `[DTpose] shortarm right -> left` in `vise.log`. A read-only in-game probe confirmed that the ES9 replica was attached, drawable and visible after the script enabled visibility. The right-hand entity remained the original weapon. A second in-game check confirmed the replica and pose after changing the Luau setting to use the weapon instance. The same-model distinction was covered by the Luau fixture.
+Look for `[Double Trouble] Dual Wield enabled`, `[DTreplica] temporary copy ready`, and `[DTpose] right -> left` in `vise.log`. A read-only in-game probe confirmed that the ES9 replica was attached, drawable and visible after the script enabled visibility. The right-hand entity remained the original weapon. A second in-game check confirmed the replica and pose after changing the Luau setting to use the weapon instance. The same-model distinction was covered by the Luau fixture.
+
+### Longarm development capture
+
+Copy `tools/observe_longarms.luau` to the runner's `scripts/` directory while testing. The probe is read-only and logs to `[DTlongarm]` in `vise.log`. Highlight each longarm on the native weapon wheel, then draw it. The wheel trace compares native focus to the inventory specs and objects at attachment points 9 and 10.
+
+1. Carry two longarms and one sidearm. Highlight each longarm card and hold **V**. Close the wheel on the highlighted card and look for a second model of the drawn weapon in the left hand. Switch between cards and check that each keeps its own setting.
+2. Draw the sidearm and activate its Dual Wield setting while a stock longarm occupies the left hand. Check that the other longarm stays visible on the back. Unequip Dual Wield and check that the game can show the carried longarm again. Look for the hide and restore transitions under `[DTcarry]`.
+3. With Dual Wield active, hold a bag in the left hand. Check that the replica yields to the bag and returns when the hand is free. Repeat with the bag on the character's back alone.
+4. Check walking, aiming, firing and reloading with a longarm in Dual Wield. Compare the right-hand behavior with the stock two-handed animation. Record any overlap or temporary clipping separately from grip, visibility and shot issues.
+
+The pose trace reports the right-hand attachment and bone positions relative to the ped. The carry trace identifies the entity in the left hand and the three stock weapon points used to distinguish a carried longarm from other items. Remove the probe after the capture.
 
 ### Development grip comparison
 

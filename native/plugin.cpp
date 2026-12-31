@@ -64,6 +64,7 @@ Resolve *resolve,*resolvePhysical,*resolveDrawable;
 Skeleton* skeleton;
 FrameKey* frameKey;
 SetVisibilityReason* setVisibilityReason;
+SetVisibilityReason* setEntityVisibilityReason;
 FinishWeapon* finishWeaponOriginal;
 MakeWeapon* makeWeapon;
 GetScriptOwner* getScriptOwner;
@@ -561,12 +562,95 @@ struct alignas(16) WeaponCreationPredicate {
 };
 
 constexpr int holsterVisibilityReason=4;
+// Keep the temporary carry override separate from the game's holster visibility.
+constexpr int dualWieldCarryVisibilityReason=31;
 std::mutex replicaMutex;
 ReplicaRequest desired,completed;
 vise::NativeHandle replica,completedObject;
-bool streaming{},completionPending{};
+bool streaming{},completionPending{},longarmDraw{};
 GripCapture gripCapture;
 ULONGLONG retryAfter{};
+vise::NativeHandle concealedCarry,carryPed;
+int carryHandBones[3]{-1,-1,-1};
+ULONGLONG nextCarryCheck{};
+
+bool carryVisibility(vise::NativeHandle handle,bool visible){
+    if(!handle.valid() || !setEntityVisibilityReason)return false;
+    __try {
+        if(auto object=resolvePhysical(&handle)){
+            setEntityVisibilityReason(object,dualWieldCarryVisibilityReason,visible,true);
+            return true;
+        }
+    }__except(EXCEPTION_EXECUTE_HANDLER){}
+    return false;
+}
+
+void restoreStockCarry(){
+    if(carryVisibility(concealedCarry,true))
+        host.log(VISE_LOG_INFO,"[DTcarry] stock longarm visibility restored");
+    concealedCarry={};
+    nextCarryCheck=0;
+}
+
+bool carriesLongarm(uint32_t spec){
+    if(!spec)return false;
+    const auto matches=[spec](uint64_t native){
+        vise::NativeCall call;
+        call.push_u32(spec);
+        return host.invoke_native(native,call)==VISE_OK && call.return_bool();
+    };
+    return matches(0xDCA728E5A6798C28ull) && !matches(0x0F57373710CB6546ull)
+        && matches(0x114246A28FA41D68ull);
+}
+
+bool attachedToCarryHand(const void* ped,vise::NativeHandle weapon){
+    if(!physicalAttachment || !ped)return false;
+    __try {
+        const auto* object=resolvePhysical(&weapon);
+        if(!object)return false;
+        const auto* record=physicalAttachment(read<uint32_t>(object,0x9c));
+        if(!record || read<const void*>(record,0x10)!=ped)return false;
+        const int bone=read<int16_t>(record,0x148);
+        return bone>=0 && std::find(std::begin(carryHandBones),std::end(carryHandBones),bone)!=std::end(carryHandBones);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+void refreshStockCarry(vise::NativeHandle ped,ULONGLONG now){
+    if(!setEntityVisibilityReason || now<nextCarryCheck)return;
+    if(carryPed!=ped){
+        carryPed=ped;
+        carryHandBones[0]=indexOf(ped,"wh_l_hand");
+        carryHandBones[1]=indexOf(ped,"skel_l_hand");
+        carryHandBones[2]=indexOf(ped,"ik_l_hand");
+    }
+    vise::NativeCall leftHand;
+    leftHand.push_handle(ped);
+    const auto left=host.invoke_native(0xECDA45FE2912BC38ull,leftHand)==VISE_OK
+        ?leftHand.return_handle():vise::NativeHandle{};
+    const auto* parent=resolve(&ped);
+    vise::NativeHandle held;
+    uint32_t spec{};
+    for(const auto point:{1,9,10}){
+        const auto candidate=weaponAt(ped,point);
+        if(!candidate.valid() || candidate==desired.source || candidate==replica)continue;
+        if(candidate!=left && !attachedToCarryHand(parent,candidate))continue;
+        spec=weaponType(candidate);
+        if(carriesLongarm(spec)){
+            held=candidate;
+            break;
+        }
+    }
+    if(held!=concealedCarry){
+        restoreStockCarry();
+        if(carryVisibility(held,false)){
+            concealedCarry=held;
+            char line[112];
+            std::snprintf(line,sizeof line,"[DTcarry] stock longarm %08X hidden while Dual Wield uses the left hand",spec);
+            host.log(VISE_LOG_INFO,line);
+        }
+    }
+    nextCarryCheck=now+80;
+}
 
 struct ShotBinding {
     vise::NativeHandle right,left;
@@ -741,6 +825,7 @@ void deleteReplica(vise::NativeHandle handle){
 }
 
 void clearReplica(){
+    restoreStockCarry();
     shotOwner=nullptr;
     {
         const std::scoped_lock lock(shotMutex);
@@ -761,6 +846,7 @@ void clearReplica(){
     desired.source={};
     desired.guid={};
     desired.type=0;
+    longarmDraw=false;
     deleteReplica(old);
 }
 
@@ -885,6 +971,7 @@ void VISE_CALL replicaEvent(void*,vise_str_view_t,vise_str_view_t payload){
     if(!unchanged){
         clearReplica();
         desired={ped,source,guid,type,desired.generation};
+        longarmDraw=carriesLongarm(type);
     }
     if(!physicalAttachment || !readChildAnchor){
         host.log(VISE_LOG_WARN,"[DTgrip] native mount unavailable for this game image");
@@ -1070,6 +1157,7 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     std::string_view mode(payload.data?payload.data:"",payload.len);
     if(mode!="true"){
         deadline=0;
+        restoreStockCarry();
         return;
     }
     if(failure==17)return;
@@ -1078,7 +1166,7 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     auto id=c.return_handle();
     if(!id.valid()){failure=21;return;}
     if(!replica.valid() || id!=desired.ped || selectedWeapon(id)!=desired.type ||
-       weaponAt(id,0)!=desired.source){deadline=0;failure=23;return;}
+       weaponAt(id,0)!=desired.source){deadline=0;restoreStockCarry();failure=23;return;}
     uint32_t entityId=0;
     void* state=resolveState(id,entityId);
     if(!state){deadline=0;failure=19;return;}
@@ -1097,15 +1185,17 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
             target=state;
         }
         enabled=true;
-        host.log(VISE_LOG_INFO,"[DTpose] shortarm right -> left, mapped 19 pairs");
+        host.log(VISE_LOG_INFO,"[DTpose] right -> left, mapped 19 pairs");
     }else if(GetTickCount64()>=deadline.load()){
         const std::lock_guard lock(poseMutex);
         aimBlend={};
         aimPose={};
     }
     activeAim=playerAiming(id);
-    activePedId=entityId;
-    deadline=GetTickCount64()+200;
+    activePedId=longarmDraw?0:entityId;
+    const auto now=GetTickCount64();
+    refreshStockCarry(id,now);
+    deadline=now+200;
 }
 void VISE_CALL tick(void*,double dt){
     const bool wheelOpen=reportWheel();
@@ -1121,6 +1211,7 @@ void VISE_CALL tick(void*,double dt){
     if(elapsed<1)return;
     elapsed=0;
     if(enabled && GetTickCount64()>=deadline.load()){
+        restoreStockCarry();
         target=nullptr;
         activePedId=0;
         enabled=false;
@@ -1296,6 +1387,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(!std::memcmp(base+0xc51680,drawableStart,sizeof drawableStart))
         resolveDrawable=reinterpret_cast<Resolve*>(img.base_address+0xc51680);
     setVisibilityReason=reinterpret_cast<SetVisibilityReason*>(img.base_address+0xba2f00);
+    const uint8_t entityReasonStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x50};
+    if(!std::memcmp(base+0xb19cc0,entityReasonStart,sizeof entityReasonStart))
+        setEntityVisibilityReason=reinterpret_cast<SetVisibilityReason*>(img.base_address+0xb19cc0);
     getScriptOwner=reinterpret_cast<GetScriptOwner*>(img.base_address+0x4f61e80);
     exportEntity=reinterpret_cast<ExportEntity*>(img.base_address+0x2a6520);
     deleteWeaponObject=reinterpret_cast<DeleteWeaponObject*>(img.base_address+0x1363ea0);
@@ -1328,7 +1422,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(auto st=host.subscribe_event("double_trouble:pose",&event,nullptr,&listener);st!=VISE_OK)return st;
     if(auto st=host.subscribe_event("double_trouble:aim:barrel",&barrelEvent,nullptr,&barrelListener);st!=VISE_OK)return st;
     if(auto st=host.register_tick(&tick,nullptr,&heartbeat);st!=VISE_OK)return st;
-    host.log(VISE_LOG_INFO,"[DTpose] live pose, fast pose, expression and cloth hooks ready, waiting for shortarm");
+    host.log(VISE_LOG_INFO,"[DTpose] live pose, fast pose, expression and cloth hooks ready");
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*){
