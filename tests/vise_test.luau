@@ -569,7 +569,31 @@ step(2)
 assert(not visible and not mirror)
 offhand=nil
 
-wheel(true,.559,.331)
+closed=true
+step(1)
+closed=false
+selected,slot2,slot3=es9,0,0
+slot9,slot10=rifle,0
+wheel(true,nil,nil,4)
+assert(not footerLabel,"A lone longarm must not enable the empty bottom card")
+runEvent("double_trouble:wheel:state",6)
+step(2)
+assert(footerLabel=="Equip Dual Wield","A lone holstered longarm appears on the left card")
+hold(12)
+selected,slot9=rifle,0
+wheel(false)
+step(6)
+assert(visible and mirror,"The lone longarm can equip Dual Wield from the left card")
+assertGrip(rifle)
+wheel(true,nil,nil,6)
+assert(footerLabel=="Unequip Dual Wield","A lone drawn longarm keeps its left card with empty holsters")
+hold(12)
+wheel(false)
+step(6)
+assert(not visible and not mirror,"The left card can unequip a lone drawn longarm")
+
+wheel(true,nil,nil,6)
+assert(footerLabel=="Equip Dual Wield")
 unload()
 assert(not footerLabel)
 wheel(false)

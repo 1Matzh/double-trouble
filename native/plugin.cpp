@@ -5,6 +5,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <intrin.h>
 #include <vise.hpp>
 #include <algorithm>
 #include <atomic>
@@ -25,6 +26,15 @@ using Resolve = void*(vise::NativeHandle*);
 using Skeleton = void*(void*);
 using FrameKey = uint64_t(uint64_t,uint64_t);
 using SocketOccupied = uint8_t(uint32_t,uint32_t);
+using UpdateWeaponHands = void(void*,const void*,void*);
+using SetWeaponHandTimer = void(void*,int,float,int);
+using CarryForWeaponStance = uint8_t(uint32_t,int);
+using ReadWeaponHandControls = void(uint32_t,float*,float*);
+using GetWeaponState = void*(uint32_t);
+using RefreshWeaponStance = uint8_t(void* const*);
+using GetPedMotion = const void*(uint32_t);
+using HandTimerActive = uint8_t(const void*,int);
+using HasSpecialCarry = uint8_t(uint32_t);
 using SetVisibilityReason = void(void*,int,bool,bool);
 using FinishWeapon = void(const void*,int,void*);
 using HudScreenVisible = bool(const void*,uint16_t,uint32_t);
@@ -57,9 +67,21 @@ struct PoseFrame {
 };
 vise_handle_t hooks[5]{},listener{},replicaListener{},replicaHook{},wheelHook{},footerHook{},footerListener{},barrelListener{},heartbeat{};
 vise_handle_t shotHook{};
+vise_handle_t oneHandHook{};
+vise_handle_t carryStanceHook{};
+vise_handle_t loweredControlsHook{};
 Pass* original;
 Job *fastOriginal,*expressionOriginal,*clothOriginal;
 SocketOccupied* socketOriginal;
+UpdateWeaponHands* updateWeaponHandsOriginal;
+SetWeaponHandTimer* setWeaponHandTimer;
+CarryForWeaponStance* carryForWeaponStanceOriginal;
+ReadWeaponHandControls* readWeaponHandControlsOriginal;
+GetWeaponState* getWeaponState;
+RefreshWeaponStance* refreshWeaponStance;
+GetPedMotion* getPedMotion;
+HandTimerActive* handTimerActive;
+HasSpecialCarry* hasSpecialCarry;
 Resolve *resolve,*resolvePhysical,*resolveDrawable;
 Skeleton* skeleton;
 FrameKey* frameKey;
@@ -94,7 +116,13 @@ std::atomic<void*> target{};
 std::atomic<ULONGLONG> deadline{};
 std::atomic<bool> activeAim{};
 std::atomic<uint32_t> activePedId{};
+std::atomic<uint32_t> oneHandPedId{};
+std::atomic<uint32_t> pendingStanceRestore{};
 std::atomic<unsigned> socketQueries{},socketReserved{};
+std::atomic<unsigned> oneHandQueries{},oneHandOverrides{};
+std::atomic<unsigned> carryStanceOverrides{};
+std::atomic<uint32_t> oneHandProbePedId{};
+std::atomic<unsigned> loweredControlReads{},loweredControlUnbound{},loweredControlOverrides{};
 std::atomic<unsigned> helpers{},unpaired{};
 std::atomic<unsigned> skinPaired{},skinMirrored{},branchMask{},failure{};
 std::atomic<unsigned> aimSamples{},aimReleaseSamples{},aimClearanceSamples{};
@@ -442,6 +470,68 @@ uint8_t socketOccupied(uint32_t entityId,uint32_t socket){
     if(occupied)return occupied;
     ++socketReserved;
     return 1;
+}
+
+void updateWeaponHands(void* weaponState,const void* ped,void* context){
+    updateWeaponHandsOriginal(weaponState,ped,context);
+    const auto player=oneHandPedId.load();
+    if(!player || !ped || !weaponState || GetTickCount64()>=deadline.load()
+        || read<uint32_t>(ped,0x9c)!=player)return;
+    ++oneHandQueries;
+    // Match the native carry check's action gate and left-hand timer arguments.
+    const auto weaponAction=read<uint8_t>(weaponState,0x1626);
+    if((weaponAction&0x60) && !(weaponAction&0x80))return;
+    setWeaponHandTimer(weaponState,1,.1f,1);
+    ++oneHandOverrides;
+}
+
+uint8_t carryForWeaponStance(uint32_t entityId,int query){
+    const auto* resume=static_cast<const uint8_t*>(_ReturnAddress());
+    const auto occupied=carryForWeaponStanceOriginal(entityId,query);
+    // These callers select the weapon stance. Other calls query actual carried items.
+    if(occupied || query!=0 || (resume!=image+0xf4088b && resume!=image+0x2dc6508)
+        || !entityId || entityId!=oneHandPedId.load() || GetTickCount64()>=deadline.load())return occupied;
+    ++carryStanceOverrides;
+    return 1;
+}
+
+void readWeaponHandControls(uint32_t entityId,float* control,float* otherControl){
+    const auto* resume=static_cast<const uint8_t*>(_ReturnAddress());
+    readWeaponHandControlsOriginal(entityId,control,otherControl);
+    if(resume!=image+0xbceafe || !control || !entityId)return;
+    const bool dual=entityId==oneHandPedId.load() && GetTickCount64()<deadline.load();
+    if(!dual && entityId!=oneHandProbePedId.load())return;
+    const auto* motion=getPedMotion(entityId);
+    if(!motion)return;
+    const auto* task=read<const void*>(motion,0x1eb0);
+    constexpr uint32_t loweredWeaponMotion=0x981f195b;
+    if(!task || read<uint32_t>(task,0xe8)!=loweredWeaponMotion)return;
+    ++loweredControlReads;
+    if(*control<0.f){
+        ++loweredControlUnbound;
+        return;
+    }
+    // The native controller leaves this control unbound with an item in
+    // the left hand. Use the same sentinel before it builds the lowered pose.
+    if(dual){
+        *control=-1.f;
+        ++loweredControlOverrides;
+    }
+}
+
+void refreshStance(uint32_t entityId){
+    if(!entityId || !carryStanceHook.id || !getWeaponState || !refreshWeaponStance)return;
+    __try {
+        auto* state=getWeaponState(entityId);
+        if(!state)return;
+        const auto* ped=reinterpret_cast<const void*>(read<uintptr_t>(state,8)&~uintptr_t{15});
+        if(ped && read<uint32_t>(ped,0x9c)==entityId)refreshWeaponStance(&state);
+    }__except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
+void stopOneHandStance(){
+    if(const auto previous=oneHandPedId.exchange(0);previous && carryStanceHook.id)
+        pendingStanceRestore=previous;
 }
 
 vise::NativeHandle weaponAt(vise::NativeHandle ped,int point){
@@ -825,6 +915,7 @@ void deleteReplica(vise::NativeHandle handle){
 }
 
 void clearReplica(){
+    stopOneHandStance();
     restoreStockCarry();
     shotOwner=nullptr;
     {
@@ -1137,6 +1228,44 @@ void* resolveState(vise::NativeHandle id,uint32_t& entityId){
     }__except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 
+void VISE_CALL oneHandProbeEvent(void*,vise_str_view_t,vise_str_view_t payload){
+    if(!getWeaponState || !getPedMotion || !handTimerActive || !hasSpecialCarry
+        || !carryForWeaponStanceOriginal || !payload.data || !payload.len || payload.len>32)return;
+    vise::NativeCall call;
+    if(host.invoke_native(0x6471F11FF69D8A77ull,call)!=VISE_OK)return;
+    auto handle=call.return_handle();
+    if(!handle.valid())return;
+    __try {
+        const auto* ped=resolve(&handle);
+        if(!ped)return;
+        const auto entityId=read<uint32_t>(ped,0x9c);
+        const auto* weapon=getWeaponState(entityId);
+        const auto* motion=getPedMotion(entityId);
+        if(!weapon || !motion || (read<uintptr_t>(weapon,8)&~uintptr_t{15})!=reinterpret_cast<uintptr_t>(ped))
+            return;
+        oneHandProbePedId=entityId;
+        const auto* task=read<const void*>(motion,0x1eb0);
+        const bool dual=oneHandPedId.load()==entityId && GetTickCount64()<deadline.load();
+        char sample[300];
+        std::snprintf(sample,sizeof sample,
+            "[DTonehandProbe] phase=%.*s dual=%u base=%08X override=%08X source=%d action=%04X "
+            "timerL=%u:%u timerR=%u:%u carry=%u/%u/%u motion=%08X/%08X/%08X handMode=%08X taskOffset=%u",
+            int(payload.len),payload.data,unsigned(dual),read<uint32_t>(weapon,0x17f8),
+            read<uint32_t>(weapon,0x17fc),read<int>(weapon,0x1808),unsigned(read<uint16_t>(weapon,0x1626)),
+            unsigned(handTimerActive(weapon,1)),read<uint32_t>(weapon,0x8b4),
+            unsigned(handTimerActive(weapon,0)),read<uint32_t>(weapon,0x8b0),
+            unsigned(carryForWeaponStanceOriginal(entityId,0)),unsigned(carryForWeaponStanceOriginal(entityId,1)),
+            unsigned(hasSpecialCarry(entityId)),task?read<uint32_t>(task,0xdc):0,task?read<uint32_t>(task,0xe0):0,
+            task?read<uint32_t>(task,0xe8):0,read<uint32_t>(weapon,0x17e8),
+            task?unsigned(read<uint8_t>(task,0x4a9)):0u);
+        static char last[sizeof sample]{};
+        if(std::strcmp(last,sample)!=0){
+            std::memcpy(last,sample,std::strlen(sample)+1);
+            host.log(VISE_LOG_INFO,sample);
+        }
+    }__except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
 void VISE_CALL barrelEvent(void*,vise_str_view_t,vise_str_view_t payload){
     const V barrel=barrelFromMount({payload.data?payload.data:"",payload.len});
     const std::lock_guard lock(poseMutex);
@@ -1157,6 +1286,7 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     std::string_view mode(payload.data?payload.data:"",payload.len);
     if(mode!="true"){
         deadline=0;
+        stopOneHandStance();
         restoreStockCarry();
         return;
     }
@@ -1196,6 +1326,11 @@ void VISE_CALL event(void*,vise_str_view_t,vise_str_view_t payload){
     const auto now=GetTickCount64();
     refreshStockCarry(id,now);
     deadline=now+200;
+    if(longarmDraw && (oneHandHook.id || carryStanceHook.id)){
+        if(oneHandPedId.exchange(entityId)!=entityId)refreshStance(entityId);
+    }else{
+        stopOneHandStance();
+    }
 }
 void VISE_CALL tick(void*,double dt){
     const bool wheelOpen=reportWheel();
@@ -1206,6 +1341,9 @@ void VISE_CALL tick(void*,double dt){
         finishReplica(now);
         finishGripCapture(now,wheelOpen);
     }
+    if(oneHandPedId.load() && GetTickCount64()>=deadline.load())stopOneHandStance();
+    if(const auto previous=pendingStanceRestore.exchange(0);previous && previous!=oneHandPedId.load())
+        refreshStance(previous);
     static double elapsed=0;
     elapsed+=dt;
     if(elapsed<1)return;
@@ -1267,6 +1405,18 @@ void VISE_CALL tick(void*,double dt){
     const auto reserved=socketReserved.exchange(0);
     if(queries || sampled){
         std::snprintf(line,sizeof line,"[DThand] leftSocketQueries=%u modReservation=%u",queries,reserved);
+        host.log(VISE_LOG_INFO,line);
+    }
+    const auto stanceQueries=oneHandQueries.exchange(0);
+    const auto stanceOverrides=oneHandOverrides.exchange(0);
+    const auto carryOverrides=carryStanceOverrides.exchange(0);
+    const auto controlReads=loweredControlReads.exchange(0);
+    const auto controlUnbound=loweredControlUnbound.exchange(0);
+    const auto controlOverrides=loweredControlOverrides.exchange(0);
+    if(stanceQueries || carryOverrides || controlReads){
+        std::snprintf(line,sizeof line,"[DTonehand] weapon hand updates=%u left-hand timer requests=%u "
+                      "native stance requests=%u lowered control reads=%u native unbound=%u dual unbound=%u",
+                      stanceQueries,stanceOverrides,carryOverrides,controlReads,controlUnbound,controlOverrides);
         host.log(VISE_LOG_INFO,line);
     }
     if(sampled || (error && error!=17)){
@@ -1336,6 +1486,57 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
         host.log(VISE_LOG_WARN,line);
     }else{
         host.log(VISE_LOG_INFO,"[DThand] left socket hook ready");
+    }
+    // Apply the bag's animation timer between the native hand update and motion selection.
+    const uint8_t handUpdateStart[]={0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x48};
+    const uint8_t handTimerStart[]={0x83,0xfa,0x01,0x7f,0x4e,0xc5,0xf8,0x57,0xc0,0xc5,0xf8,0x2e,0xd0};
+    if(!std::memcmp(base+0x11b35b0,handTimerStart,sizeof handTimerStart)){
+        setWeaponHandTimer=reinterpret_cast<SetWeaponHandTimer*>(base+0x11b35b0);
+        if(host.register_hook(0x2dc82a0,&updateWeaponHands,&updateWeaponHandsOriginal,&oneHandHook,handUpdateStart)!=VISE_OK)
+            oneHandHook={};
+    }
+    host.log(oneHandHook.id?VISE_LOG_INFO:VISE_LOG_WARN,oneHandHook.id
+        ?"[DTonehand] native weapon hand timer ready"
+        :"[DTonehand] native weapon hand timer unavailable");
+    const uint8_t carryStanceStart[]={0x56,0x57,0x53,0x48,0x83,0xec,0x20,0x85,0xd2};
+    const uint8_t playerStanceCall[]={0xe8,0x75,0x5f,0xfb,0x03,0xb9,0x50,0xb8,0x1c,0x62};
+    const uint8_t defaultStanceCall[]={0xe8,0xf8,0x02,0x13,0x02,0x40,0x84,0xed};
+    const uint8_t refreshStanceStart[]={0x48,0x8b,0x09,0x48,0x8b,0x51,0x08,0xc6,0x81,0x0c,0x18,0x00,0x00,0x01};
+    const uint8_t weaponStateStart[]={0x89,0xc8,0x25,0,0,0x3e,0,0x3d,0,0,0x06,0,0x75,0x23};
+    if(!std::memcmp(base+0xf40886,playerStanceCall,sizeof playerStanceCall) &&
+       !std::memcmp(base+0x2dc6503,defaultStanceCall,sizeof defaultStanceCall) &&
+       !std::memcmp(base+0x2dc6090,refreshStanceStart,sizeof refreshStanceStart) &&
+       !std::memcmp(base+0x51cada0,weaponStateStart,sizeof weaponStateStart)){
+        getWeaponState=reinterpret_cast<GetWeaponState*>(base+0x51cada0);
+        refreshWeaponStance=reinterpret_cast<RefreshWeaponStance*>(base+0x2dc6090);
+        if(host.register_hook(0x4ef6800,&carryForWeaponStance,&carryForWeaponStanceOriginal,
+                              &carryStanceHook,carryStanceStart)!=VISE_OK)carryStanceHook={};
+    }
+    host.log(carryStanceHook.id?VISE_LOG_INFO:VISE_LOG_WARN,carryStanceHook.id
+        ?"[DTonehand] native lowered weapon stance ready"
+        :"[DTonehand] native lowered weapon stance unavailable");
+    const uint8_t pedMotionStart[]={0x89,0xc8,0x25,0,0,0x3e,0,0x3d,0,0,0x06,0,0x75,0x3a};
+    const uint8_t handControlStart[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x38};
+    const uint8_t handControlCall[]={0xe8,0x92,0x09,0x00,0x00,0x8b,0x6e,0x20};
+    if(!std::memcmp(base+0x4d9f7c0,pedMotionStart,sizeof pedMotionStart)){
+        getPedMotion=reinterpret_cast<GetPedMotion*>(base+0x4d9f7c0);
+        if(oneHandHook.id && !std::memcmp(base+0xbceaf9,handControlCall,sizeof handControlCall) &&
+           host.register_hook(0xbcf490,&readWeaponHandControls,&readWeaponHandControlsOriginal,
+                              &loweredControlsHook,handControlStart)!=VISE_OK)loweredControlsHook={};
+    }
+    host.log(loweredControlsHook.id?VISE_LOG_INFO:VISE_LOG_WARN,loweredControlsHook.id
+        ?"[DTonehand] native lowered hand controls ready"
+        :"[DTonehand] native lowered hand controls unavailable");
+    const uint8_t timerActiveStart[]={0x89,0xd0,0x8b,0x84,0x81,0xa8,0x08,0,0};
+    const uint8_t specialCarryStart[]={0x48,0x83,0xec,0x28,0xe8,0x87,0x95,0xfa,0xff};
+    if(carryStanceHook.id && getPedMotion &&
+       !std::memcmp(base+0x52da600,timerActiveStart,sizeof timerActiveStart) &&
+       !std::memcmp(base+0x4e2dfb0,specialCarryStart,sizeof specialCarryStart)){
+        handTimerActive=reinterpret_cast<HandTimerActive*>(base+0x52da600);
+        hasSpecialCarry=reinterpret_cast<HasSpecialCarry*>(base+0x4e2dfb0);
+        vise_handle_t probeListener{};
+        if(host.subscribe_event("double_trouble:onehand:probe",&oneHandProbeEvent,nullptr,&probeListener)==VISE_OK)
+            host.log(VISE_LOG_INFO,"[DTonehandProbe] native stance capture ready");
     }
     const uint8_t hudStart[]={0x56,0x66,0x85,0xd2,0x74};
     const uint8_t hudLookup[]={0x48,0x8b,0x05,0xb1,0xff,0x86,0x09};

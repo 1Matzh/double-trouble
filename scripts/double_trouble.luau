@@ -267,10 +267,16 @@ local function wheelWeapons(group,ped,selected,instance)
         and (not first or first.instance~=instance) and (not second or second.instance~=instance)
         and guidAt(ped,0)==instance and weaponType(weaponAt(ped,0))==selected then
         local drawn={id=selected,instance=instance}
-        if secondOccupied or (not firstOccupied and group==longarms) then first=drawn else second=drawn end
+        if secondOccupied then first=drawn else second=drawn end
     end
     first=if first and group.supports(first.id) then first else nil
     second=if second and group.supports(second.id) then second else nil
+    -- QuickSelect places a lone longarm on the left card, including when its
+    -- physical holster is empty because the weapon is already drawn.
+    if group==longarms and ((first and not second and not secondOccupied)
+        or (second and not first and not firstOccupied)) then
+        return nil,first or second
+    end
     local order=wheel.order[group]
     if order and sameWeapon(first,order[2]) and sameWeapon(second,order[1]) then
         return second,first

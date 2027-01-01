@@ -10,6 +10,7 @@ local slots={0,2,3,9,10}
 local focus,wheelOpen=-1,false
 local nextSample,nextPose,lastSlots,lastPose,lastCarry=0,0,nil,nil,nil
 local shots=0
+local lastWeapon,lastAction,actionEndedAt,lastPhase=0,nil,nil,nil
 
 local function exists(entity)
     return entity~=nil and vise.native.handle_valid(entity)
@@ -90,6 +91,7 @@ vise.on_tick(function()
     lastSlots=nil
     if selected==0 then
         lastPose,lastCarry,shots=nil,nil,0
+        lastWeapon,lastAction,actionEndedAt=0,nil,nil
         return
     end
     local left=call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND","h->h",ped)
@@ -108,6 +110,7 @@ vise.on_tick(function()
         or not call("WEAPON::_IS_WEAPON_A_LONGARM","u32->b",selected)
         or not call("WEAPON::IS_WEAPON_A_GUN","u32->b",selected) then
         lastPose,shots=nil,0
+        lastWeapon,lastAction,actionEndedAt=0,nil,nil
         return
     end
     local object=weaponAt(ped,0)
@@ -118,17 +121,34 @@ vise.on_tick(function()
     local firing=call("PED::IS_PED_SHOOTING","h->b",ped)
     local interaction=call("TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION","h,b->b",ped,false)
     local speed=call("ENTITY::GET_ENTITY_SPEED","h->f32",ped)
+    if selected~=lastWeapon then
+        lastWeapon,lastAction,actionEndedAt=selected,nil,nil
+    end
+    local action=if reload then "reload" elseif aim or firing then "aim" else nil
+    if action then
+        lastAction,actionEndedAt=action,nil
+    elseif lastAction and not actionEndedAt then
+        actionEndedAt=now
+    end
+    local recentAction=if actionEndedAt then now-actionEndedAt else 0
+    local transition=if actionEndedAt and recentAction<1.8
+        then string.format("%s+%d",lastAction,math.floor(recentAction*4)*250) else ""
+    local phase=string.format("%s %s%s",
+        if action then action elseif transition~="" then transition else "lowered",
+        if speed>.15 then "walk" else "still",if exists(left) and leftType==0 then " item" else "")
+    vise.events.emit("double_trouble:onehand:probe",phase)
     if firing then shots+=1 end
     local key=string.format("weapon=%08X right=%d carry=%d aim=%d reload=%d firing=%d interaction=%d moving=%d",
         selected,object==right and 1 or 0,carry,aim and 1 or 0,reload and 1 or 0,firing and 1 or 0,
         interaction and 1 or 0,speed>.15 and 1 or 0)
-    if key~=lastPose or now>=nextPose then
+    if key~=lastPose or now>=nextPose or (transition~="" and phase~=lastPhase) then
         local character=call("PLAYER::_GET_PLAYER_CHARACTER_HASH","i32->u32",0)
-        vise.log(string.format("[DTlongarm] pose %s character=%08X speed=%.2f firingSamples=%d wristR=%s wristL=%s elbowR=%s socketR=%s",
-            key,character,speed,shots,localBone(ped,rightWrist),localBone(ped,leftWrist),
+        vise.log(string.format("[DTlongarm] pose %s phase=%q character=%08X speed=%.2f firingSamples=%d wristR=%s wristL=%s elbowR=%s socketR=%s",
+            key,phase,character,speed,shots,localBone(ped,rightWrist),localBone(ped,leftWrist),
             localBone(ped,rightElbow),localBone(ped,rightSocket)))
         nextPose,lastPose=now+2,key
     end
+    lastPhase=phase
 end)
 
 vise.log("[DTlongarm] read-only wheel and carry-pose probe ready.")
